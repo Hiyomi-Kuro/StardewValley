@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Proposed 1.2.0 shape: OnSaveLoaded is appended after OnTick. The assembly identity
+       stays name=ModFramework.Runtime / AssemblyVersion=1.0.0.0 so a 1.1.0 consumer binds. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>12</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>ModFramework.Runtime</AssemblyName>
+    <RootNamespace>ModFramework.Runtime</RootNamespace>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <Version>1.2.0</Version>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+  </PropertyGroup>
+</Project>

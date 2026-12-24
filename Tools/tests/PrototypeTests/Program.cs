@@ -38,6 +38,11 @@ internal static class Program
             return TargetCheck.VerifyOnly(args[1], args.Length > 2 ? args[2] : null);
         }
 
+        if (args.Length >= 2 && args[0] == "--inspect-target")
+        {
+            return TargetCheck.Inspect(args[1], args.Length > 2 ? args[2] : null);
+        }
+
         _work = Path.Combine(Path.GetTempPath(),
             "phase21-prototype-" + Guid.NewGuid().ToString("N").Substring(0, 8));
         Directory.CreateDirectory(_work);
@@ -45,6 +50,7 @@ internal static class Program
         {
             CoordinatorCases();
             SyntheticCases();
+            DiagnosticTraceCases();
         }
         catch (Exception ex)
         {
@@ -114,6 +120,264 @@ internal static class Program
         AdvanceMovedUnderTitleConsumes();
         AdvanceFalseUnderSelectGameFails();
         NewGameEntryDoesNotClearLoadPending();
+    }
+
+    // ------------------------------------------- section 1c: Phase 2.2-A trace classifier
+
+    /// <summary>
+    /// The device instrument emits packed ordered events; this classifier is the only place that
+    /// turns them into attempt-owned outcomes. These cases pin the distinctions the device run must
+    /// be able to prove: one success, A/B late advance, duplicate completion, reset/cancel, an
+    /// ordinary cross-day day edge, an exception that never completes, and identity exhaustion.
+    /// </summary>
+    private static void DiagnosticTraceCases()
+    {
+        DiagnosticTraceSuccessOnce();
+        DiagnosticTraceLateAdvanceCannotStealB();
+        DiagnosticTraceDuplicateCompletion();
+        DiagnosticTraceResetCancelsPending();
+        DiagnosticTraceCrossDayDoesNotCompleteAgain();
+        DiagnosticTraceExceptionLeavesNoCompletion();
+        DiagnosticTraceIdentityExhaustionIsRecorded();
+        SyntheticTargetBridgePacking();
+        SyntheticRingReaderEndToEnd();
+    }
+
+    private static DiagnosticEvent DEvent(long seq, int kind, int identity, int mode = 6,
+        bool moved = false, bool loaded = false, long epoch = 0, int threadId = 1)
+    {
+        return new DiagnosticEvent(seq, kind, epoch, threadId, mode, moved, loaded, identity);
+    }
+
+    private static void DiagnosticTraceSuccessOnce()
+    {
+        var trace = new DiagnosticTrace();
+        trace.SetMainThread(1);
+        trace.Process(DEvent(1, 4, 11, 6));
+        trace.Process(DEvent(2, 3, 11, 6, false, true));
+        trace.Process(DEvent(3, 5, 11, 6, true, true));
+        var completed = trace.Process(DEvent(4, 5, 11, 3, true, true));
+        var day = trace.Process(DEvent(5, 6, 11, 3, false, true));
+        Check("diagnostic_trace_success_once",
+            completed.Outcome == "CompletionAccepted" && trace.AcceptedCompletions == 1 &&
+            trace.AttemptsCreated == 1 && trace.DayEdges == 1 &&
+            day.Outcome == "DayEdgeAfterCompletion" && trace.AcceptedCompletions == 1,
+            "outcome=" + completed.Outcome + ", attempts=" + trace.AttemptsCreated +
+            ", accepted=" + trace.AcceptedCompletions + ", day=" + day.Outcome);
+    }
+
+    private static void DiagnosticTraceLateAdvanceCannotStealB()
+    {
+        var trace = new DiagnosticTrace();
+        trace.Process(DEvent(1, 4, 21, 6));
+        trace.Process(DEvent(2, 4, 22, 6));
+        var lateA = trace.Process(DEvent(3, 5, 21, 3, true, true));
+        var successB = trace.Process(DEvent(4, 5, 22, 3, true, true));
+        Check("diagnostic_trace_late_advance_cannot_steal_b",
+            lateA.Outcome == "ForeignAttempt" && trace.ForeignAdvances == 1 &&
+            trace.SupersededAttempts == 1 && successB.AttemptId == 2 &&
+            successB.Outcome == "CompletionAccepted" && trace.AcceptedCompletions == 1,
+            "lateA=" + lateA.Outcome + ", successB=" + successB.Outcome +
+            ", attempt=" + successB.AttemptId + ", superseded=" + trace.SupersededAttempts);
+    }
+
+    private static void DiagnosticTraceDuplicateCompletion()
+    {
+        var trace = new DiagnosticTrace();
+        trace.Process(DEvent(1, 4, 31, 6));
+        trace.Process(DEvent(2, 5, 31, 3, true, true));
+        var duplicate = trace.Process(DEvent(3, 5, 31, 3, true, true));
+        Check("diagnostic_trace_duplicate_completion",
+            duplicate.Outcome == "DuplicateCompletion" && trace.AcceptedCompletions == 1 &&
+            trace.DuplicateCompletions == 1,
+            "outcome=" + duplicate.Outcome + ", accepted=" + trace.AcceptedCompletions +
+            ", duplicates=" + trace.DuplicateCompletions);
+    }
+
+    private static void DiagnosticTraceResetCancelsPending()
+    {
+        var trace = new DiagnosticTrace();
+        trace.Process(DEvent(1, 4, 41, 6));
+        var reset = trace.Process(DEvent(2, 1, 41, DiagnosticTrace.UnknownMode, epoch: 1));
+        var lateAdvance = trace.Process(DEvent(3, 5, 41, 3, true, true, 1));
+        Check("diagnostic_trace_reset_cancels_pending",
+            reset.Outcome == "ResetCancelledPending" && trace.CancelledAttempts == 1 &&
+            trace.PendingAttemptId == 0 && lateAdvance.Outcome == "AdvanceWithoutPending" &&
+            trace.AcceptedCompletions == 0,
+            "reset=" + reset.Outcome + ", pending=" + trace.PendingAttemptId +
+            ", late=" + lateAdvance.Outcome + ", accepted=" + trace.AcceptedCompletions);
+    }
+
+    private static void DiagnosticTraceCrossDayDoesNotCompleteAgain()
+    {
+        var trace = new DiagnosticTrace();
+        trace.Process(DEvent(1, 4, 51, 6));
+        trace.Process(DEvent(2, 5, 51, 3, true, true));
+        var firstDay = trace.Process(DEvent(3, 6, 51, 3, false, true));
+        var nextDay = trace.Process(DEvent(4, 6, 51, 3, false, true));
+        Check("diagnostic_trace_cross_day_no_extra_completion",
+            firstDay.Outcome == "DayEdgeAfterCompletion" &&
+            nextDay.Outcome == "DayEdgeAfterCompletion" &&
+            trace.AcceptedCompletions == 1 && trace.DayEdges == 2,
+            "first=" + firstDay.Outcome + ", next=" + nextDay.Outcome +
+            ", accepted=" + trace.AcceptedCompletions + ", days=" + trace.DayEdges);
+    }
+
+    private static void DiagnosticTraceExceptionLeavesNoCompletion()
+    {
+        var trace = new DiagnosticTrace();
+        trace.Process(DEvent(1, 4, 61, 6));
+        var reset = trace.Process(DEvent(2, 1, 61, DiagnosticTrace.UnknownMode, epoch: 1));
+        Check("diagnostic_trace_exception_no_completion",
+            trace.AcceptedCompletions == 0 && trace.CancelledAttempts == 1 &&
+            reset.Outcome == "ResetCancelledPending" && trace.PendingAttemptId == 0,
+            "accepted=" + trace.AcceptedCompletions + ", cancelled=" + trace.CancelledAttempts);
+    }
+
+    private static void DiagnosticTraceIdentityExhaustionIsRecorded()
+    {
+        var trace = new DiagnosticTrace();
+        for (var i = 1; i <= DiagnosticTrace.MaxAttempts; i++)
+        {
+            trace.Process(DEvent(i, 4, i, 6));
+        }
+
+        var last = trace.Process(DEvent(DiagnosticTrace.MaxAttempts + 2, 4, 999, 6));
+        Check("diagnostic_trace_identity_exhaustion",
+            trace.AttemptsCreated == DiagnosticTrace.MaxAttempts &&
+            trace.AttemptIdentityExhausted == 1 &&
+            last.Outcome == "AttemptIdentityExhausted" && trace.PendingAttemptId == 0,
+            "created=" + trace.AttemptsCreated + ", exhausted=" + trace.AttemptIdentityExhausted +
+            ", last=" + last.Outcome);
+    }
+
+    /// <summary>
+    /// SYNTHETIC_EXEC: emit the real target bridge into a synthetic assembly, load it and call the
+    /// hooks. This executes the .cctor, the packed ring writer and the hook argument order; it does
+    /// not execute game code.
+    /// </summary>
+    private static void SyntheticTargetBridgePacking()
+    {
+        var fixture = SyntheticFixture.Build("diagnostic-bridge");
+        TargetBridgeEmitter.Emit(fixture.Module);
+        var path = Path.Combine(_work, "diagnostic-bridge.dll");
+        fixture.Module.Write(path);
+
+        var assembly = Assembly.LoadFrom(path);
+        var bridge = assembly.GetType("Phase21.Prototype.WorldReadyBridge", true)!;
+        var setMain = bridge.GetMethod("SetMainThread", BindingFlags.Public | BindingFlags.Static)!;
+        var resetBegan = bridge.GetMethod("ResetBegan", BindingFlags.Public | BindingFlags.Static)!;
+        var created = bridge.GetMethod("LoadEnumeratorCreated",
+            BindingFlags.Public | BindingFlags.Static)!;
+        var advanced = bridge.GetMethod("LoadAdvanced", BindingFlags.Public | BindingFlags.Static)!;
+        var identity = new object();
+
+        setMain.Invoke(null, new object[] { 77 });
+        resetBegan.Invoke(null, null);
+        created.Invoke(null, new object[] { 1L, 6, identity });
+        advanced.Invoke(null, new object[] { identity, 3, true, true });
+
+        var seq = (long)bridge.GetField("Seq", BindingFlags.Public | BindingFlags.Static)!
+            .GetValue(null)!;
+        var ring = (long[])bridge.GetField("Ring", BindingFlags.Public | BindingFlags.Static)!
+            .GetValue(null)!;
+        var identities = (object[])bridge.GetField("Identities",
+            BindingFlags.Public | BindingFlags.Static)!.GetValue(null)!;
+        var main = (int)bridge.GetField("MainThreadId", BindingFlags.Public | BindingFlags.Static)!
+            .GetValue(null)!;
+
+        var first = ring[0];
+        var second = ring[1];
+        var third = ring[2];
+        var firstKind = (int)(first & 0xF);
+        var secondKind = (int)((second >> 0) & 0xF);
+        var secondMode = (int)((second >> 24) & 0x3F);
+        var secondEpoch = (long)((ulong)second >> 32);
+        var thirdMode = (int)((third >> 24) & 0x3F);
+        var thirdMoved = ((third >> 30) & 1) != 0;
+        var thirdLoaded = ((third >> 31) & 1) != 0;
+        var threadId = (int)((second >> 4) & 0xFFFFF);
+
+        Check("synthetic_target_bridge_packing",
+            seq == 3 && firstKind == 1 && secondKind == 4 && secondMode == 6 &&
+            secondEpoch == 1 && thirdMode == 3 && thirdMoved && thirdLoaded &&
+            ReferenceEquals(identities[1], identity) && ReferenceEquals(identities[2], identity) &&
+            main == 77 && threadId > 0,
+            "seq=" + seq + ", kinds=" + firstKind + "/" + secondKind + ", mode=" + secondMode +
+            ", epoch=" + secondEpoch + ", moved=" + thirdMoved + ", loaded=" + thirdLoaded +
+            ", main=" + main + ", tid=" + threadId);
+    }
+
+    /// <summary>
+    /// SYNTHETIC_EXEC: the exact reader shared by the device mod decodes the real emitted ring,
+    /// assigns one anonymous key to the creation/advance object and classifies one completion.
+    /// It also checks that a ring overrun is reported as dropped rather than silently skipped.
+    /// </summary>
+    private static void SyntheticRingReaderEndToEnd()
+    {
+        var fixture = SyntheticFixture.Build("diagnostic-reader");
+        TargetBridgeEmitter.Emit(fixture.Module);
+        var path = Path.Combine(_work, "diagnostic-reader.dll");
+        fixture.Module.Write(path);
+
+        var assembly = Assembly.LoadFrom(path);
+        var bridge = assembly.GetType("Phase21.Prototype.WorldReadyBridge", true)!;
+        var setMain = bridge.GetMethod("SetMainThread", BindingFlags.Public | BindingFlags.Static)!;
+        var resetBegan = bridge.GetMethod("ResetBegan", BindingFlags.Public | BindingFlags.Static)!;
+        var created = bridge.GetMethod("LoadEnumeratorCreated",
+            BindingFlags.Public | BindingFlags.Static)!;
+        var advanced = bridge.GetMethod("LoadAdvanced", BindingFlags.Public | BindingFlags.Static)!;
+        var identity = new object();
+
+        setMain.Invoke(null, new object[] { 77 });
+        resetBegan.Invoke(null, null);
+        created.Invoke(null, new object[] { 1L, 6, identity });
+        advanced.Invoke(null, new object[] { identity, 3, true, true });
+
+        var seqField = bridge.GetField("Seq", BindingFlags.Public | BindingFlags.Static)!;
+        var ringField = bridge.GetField("Ring", BindingFlags.Public | BindingFlags.Static)!;
+        var identityField = bridge.GetField("Identities", BindingFlags.Public | BindingFlags.Static)!;
+        var ring = (long[])ringField.GetValue(null)!;
+        var identities = (object[])identityField.GetValue(null)!;
+        var seq = (long)seqField.GetValue(null)!;
+
+        var reader = new DiagnosticRingReader(ring, identities);
+        var events = new List<DiagnosticEvent>();
+        reader.Read(seq, events);
+
+        var trace = new DiagnosticTrace();
+        trace.SetMainThread(77);
+        var outcomes = new List<string>();
+        foreach (var item in events)
+        {
+            outcomes.Add(trace.Process(item).Outcome);
+        }
+
+        var oneKey = events.Count == 3 && events[1].IdentityKey > 0 &&
+                     events[1].IdentityKey == events[2].IdentityKey;
+
+        // Overflow: 40 more reset records; the reader had already consumed 3, so 8 are lost.
+        for (var i = 0; i < 40; i++)
+        {
+            resetBegan.Invoke(null, null);
+        }
+
+        var seq2 = (long)seqField.GetValue(null)!;
+        var events2 = new List<DiagnosticEvent>();
+        reader.Read(seq2, events2);
+        var overflowOk = reader.Dropped == 8 && events2.Count == 32 &&
+                         events2[0].Seq == seq2 - 32;
+
+        Check("synthetic_ring_reader_end_to_end",
+            oneKey && events.Count == 3 && outcomes.Count == 3 &&
+            outcomes[0] == "ResetBegan" && outcomes[1] == "AttemptCreated" &&
+            outcomes[2] == "CompletionAccepted" &&
+            trace.AttemptsCreated == 1 && trace.AcceptedCompletions == 1 &&
+            overflowOk,
+            "events=" + events.Count + ", outcomes=" + string.Join("/", outcomes) +
+            ", identity=" + (events.Count > 1 ? events[1].IdentityKey : -1) +
+            ", accepted=" + trace.AcceptedCompletions +
+            ", dropped=" + reader.Dropped + ", overflowEvents=" + events2.Count);
     }
 
     private static void CreationBindsIdentityOnce()

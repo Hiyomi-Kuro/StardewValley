@@ -8,8 +8,11 @@
 #   4. privacy scan            (python, no game binaries)          always
 #   5. device-precheck self-test (PowerShell, no device)           always
 #   6. deploy-apk-safe fake-adb suite (PowerShell, no device)      always
-#   7. mod pipeline            (needs the 65 game assemblies)      when --Refs is usable
-#   8. loader + host + P114 probe (needs dotnet; --Refs for the example mod)
+#   7. Phase 2.2 trace validator self-test (python, no device)     always
+#   8. Phase 2.1/2.2 prototype tests (dotnet, synthetic only)      always
+#   9. 1.1.0 -> 1.2.0 contract compatibility probe (dotnet)       always
+#  10. mod pipeline            (needs the 65 game assemblies)      when --Refs is usable
+#  11. loader + host + P114 probe (needs dotnet; --Refs for the example mod)
 #
 # Nothing here installs anything, touches a device, or writes outside --LogDir.
 #
@@ -88,6 +91,22 @@ try {
 
     Invoke-Suite "deploy-safe-fake-adb" "deploy-safe-fake-adb.txt" {
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File Tools\tests\test_deploy_safe.ps1
+    }
+
+    Invoke-Suite "trace-validator" "trace-validator.txt" {
+        python Tools\check_phase22_trace.py --self-test
+    }
+
+    Invoke-Suite "prototype-tests" "prototype-tests.txt" {
+        & $Dotnet run --project Tools\tests\PrototypeTests\Phase21.PrototypeTests.csproj -c Release
+    }
+
+    Invoke-Suite "contract-compat" "contract-compat.txt" {
+        & $Dotnet build Tools\tests\CompatConsumer\CompatConsumer.csproj -c Release -v q
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & $Dotnet build Tools\tests\CompatHarness\CompatHarness.csproj -c Release -v q
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & $Dotnet Tools\tests\CompatHarness\bin\Release\net8.0\CompatHarness.dll Tools\tests\CompatConsumer\bin\Release\net8.0\CompatConsumer.dll
     }
 
     if ($refsUsable) {

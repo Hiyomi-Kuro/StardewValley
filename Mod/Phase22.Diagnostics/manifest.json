@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "Phase22.Diagnostics",
+  "name": "Phase 2.2 Save Lifecycle Diagnostics",
+  "version": "1.0.0",
+  "author": "Stardew Valley Android Mod Framework",
+  "description": "Read-only device-side reader for the Phase 2.2-A injected lifecycle ring. Writes phase22-trace.txt in its own mod directory. No save names, paths or content.",
+  "website": "https://github.com/Hiyomi-Kuro/StardewValley",
+  "entryAssembly": "Phase22.Diagnostics.dll",
+  "entryType": "Phase22.Diagnostics.DiagnosticEntry",
+  "gameVersion": "*",
+  "frameworkVersion": ">=1.1.0"
+}

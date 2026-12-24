@@ -53,6 +53,11 @@ jobs:
         # device; these cases pin the corrected decision table without an APK or a device.
         run: python Tools/tests/test_apk_admission.py
 
+      - name: Phase 2.2 trace validator self-test
+        # Synthetic S1-S7 traces (including sequence gaps and wrong completion shapes). No device,
+        # no APK, no save file. The validator is what will classify a real phase22-trace.txt later.
+        run: python Tools/check_phase22_trace.py --self-test
+
       - name: P114 static safety audit
         # Source-text audit: the default probe path has no P/Invoke/mprotect/detour code, the
         # historical T11/T12 files are compiled out, and the deployment scripts have no
@@ -119,6 +124,21 @@ jobs:
         run: |
           dotnet build Tools/tests/InjectorTests/InjectorTests.csproj -c Release --artifacts-path "$RUNNER_TEMP/artifacts" -v q
           dotnet "$RUNNER_TEMP/artifacts/bin/InjectorTests/release/InjectorTests.dll"
+
+      - name: Phase 2.2-A prototype tests (host model + synthetic execution)
+        # No game assemblies, device or signing key. Builds synthetic Cecil assemblies, writes and
+        # reloads them, and executes the emitted diagnostic ring and the attempt classifier. This is
+        # a host/synthetic result, never device evidence.
+        run: dotnet run --project Tools/tests/PrototypeTests/Phase21.PrototypeTests.csproj -c Release
+
+      - name: 1.1.0 -> 1.2.0 contract compatibility probe
+        # A consumer compiled against the frozen 1.1.0 contract is loaded against a proposed 1.2.0
+        # contract (same assembly identity, OnSaveLoaded appended). It proves binding of the old
+        # OnTick member only; it does not prove the new event semantics.
+        run: |
+          dotnet build Tools/tests/CompatConsumer/CompatConsumer.csproj -c Release --artifacts-path "$RUNNER_TEMP/artifacts" -v q
+          dotnet build Tools/tests/CompatHarness/CompatHarness.csproj -c Release --artifacts-path "$RUNNER_TEMP/artifacts" -v q
+          dotnet "$RUNNER_TEMP/artifacts/bin/CompatHarness/release/CompatHarness.dll" "$RUNNER_TEMP/artifacts/bin/CompatConsumer/release/CompatConsumer.dll"
 
       - name: local-only suites (not configured on this runner)
         run: |

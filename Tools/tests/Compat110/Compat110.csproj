@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Frozen 1.1.0 consumer contract used only to compile the compatibility consumer.
+       It deliberately has the same assembly identity (name + AssemblyVersion) as the
+       real ModFramework.Runtime, but it is never shipped. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>12</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>ModFramework.Runtime</AssemblyName>
+    <RootNamespace>ModFramework.Runtime</RootNamespace>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <Version>1.1.0</Version>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+  </PropertyGroup>
+</Project>

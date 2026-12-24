@@ -30,6 +30,9 @@ internal static class TargetCheck
         PrototypeInjector.CompletionHookName,
         PrototypeInjector.AdvanceHookName,
         PrototypeInjector.LoaderCreationHookName,
+        TargetBridgeEmitter.RecordMethod,
+        TargetBridgeEmitter.SetMainThreadMethod,
+        ".cctor",
     };
 
     private static readonly string[] ExpectedChangedMethods =
@@ -236,6 +239,37 @@ internal static class TargetCheck
         return failures.Count == 0 ? 0 : 1;
     }
 
+    /// <summary>
+    /// Read-only inspection used by the artifact verifier: prints identity and whether the
+    /// diagnostic bridge is present. Absence is a successful observation, not a failure.
+    /// </summary>
+    public static int Inspect(string path, string? refsDirectory)
+    {
+        var bytes = File.ReadAllBytes(path);
+        using var module = ReadModule(path, refsDirectory);
+        var bridge = module.GetType(BridgeNamespace, BridgeType);
+        Console.WriteLine("EVIDENCE inspect       = " + Path.GetFileName(path));
+        Console.WriteLine("EVIDENCE sha256        = " + Hash(bytes));
+        Console.WriteLine("EVIDENCE bytes         = " + bytes.Length);
+        Console.WriteLine("EVIDENCE assembly      = " + module.Assembly.Name.Name + " " +
+                          module.Assembly.Name.Version);
+        Console.WriteLine("EVIDENCE mvid          = " + module.Mvid);
+        Console.WriteLine("EVIDENCE bridge        = " + (bridge is null ? "absent" : "present"));
+        if (bridge is not null)
+        {
+            var hookRefs = ResolveBridgeHooks(bridge);
+            Console.WriteLine("EVIDENCE bridge_hooks  = " + (hookRefs is null ? "missing" : "present"));
+            CheckBridgeFields(bridge, new List<string>());
+            Console.WriteLine("EVIDENCE bridge_record = " +
+                              (bridge.Methods.Any(m => m.Name == TargetBridgeEmitter.RecordMethod)
+                                  ? "present"
+                                  : "absent"));
+        }
+
+        Console.WriteLine("RESULT: OK");
+        return 0;
+    }
+
     public static int VerifyOnly(string path, string? refsDirectory)
     {
         var failures = new List<string>();
@@ -273,6 +307,16 @@ internal static class TargetCheck
                                   verification.EpochReadFirst);
                 Console.WriteLine("EVIDENCE verify_completion_calls      = " +
                                   verification.DayCompletedCalls);
+                Console.WriteLine("EVIDENCE verify_creation_calls        = " +
+                                  verification.LoaderCreationCalls);
+                Console.WriteLine("EVIDENCE verify_advance_calls         = " +
+                                  verification.AdvanceCalls);
+                Console.WriteLine("EVIDENCE verify_creation_from_factory  = " +
+                                  verification.LoaderCreationIdentityFromFactory);
+                Console.WriteLine("EVIDENCE verify_creation_write_intact  = " +
+                                  verification.LoaderWriteIntact);
+                Console.WriteLine("EVIDENCE verify_advance_identity_local = " +
+                                  verification.AdvanceIdentityFromLocal);
                 Console.WriteLine("EVIDENCE normal_returns               = " +
                                   verification.NormalReturns);
             }
@@ -313,6 +357,8 @@ internal static class TargetCheck
                      "DayCompletedCalls", "LastLoadedGame", "LastHasLoadedGame", "LastGameMode",
                      "LastLoaderWasNull", "LoadEnumeratorCreatedCalls", "LastCreationResetEpoch",
                      "LastCreationGameMode", "LastCreationLoaderWasNull",
+                     TargetBridgeEmitter.SequenceField, TargetBridgeEmitter.RingField,
+                     TargetBridgeEmitter.IdentityRingField, TargetBridgeEmitter.MainThreadField,
                  })
         {
             var field = bridge.Fields.FirstOrDefault(f => f.Name == name);

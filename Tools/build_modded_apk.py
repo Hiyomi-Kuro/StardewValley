@@ -35,6 +35,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 STORE_PY = os.path.join(HERE, "AssemblyStore", "store.py")
 INJECTOR_PROJ = os.path.join(HERE, "ModInjector", "ModInjector.csproj")
+DIAGNOSTIC_PROJ = os.path.join(HERE, "tests", "PrototypeTests",
+                               "Phase21.PrototypeTests.csproj")
 
 sys.path.insert(0, os.path.join(HERE, "AssemblyStore"))
 import store as store_mod  # noqa: E402  (path set above)
@@ -146,6 +148,9 @@ def main(argv):
     ap.add_argument("--event-hooks", default="enabled", choices=["enabled", "disabled"],
                     help="enabled = Phase 2.0 C build (loader + GameLaunched/Tick); "
                          "disabled = Phase 2.0 B build (loader only, the rollback artifact)")
+    ap.add_argument("--diagnostic-hooks", default="disabled", choices=["enabled", "disabled"],
+                    help="enabled = Phase 2.2-A explicit diagnostic build: inject the save-lifecycle "
+                         "observation ring before the normal Bootstrap/event injection")
     ap.add_argument("--no-event-hooks", action="store_true",
                     help="alias for --event-hooks disabled")
     args = ap.parse_args(argv)
@@ -154,6 +159,7 @@ def main(argv):
         args.event_hooks = "disabled"
     event_hooks = args.event_hooks == "enabled"
     event_flag = [] if event_hooks else ["--no-event-hooks"]
+    diagnostic_hooks = args.diagnostic_hooks == "enabled"
 
     for path in (args.blob, args.manifest, args.arch_blob):
         if not os.path.isfile(path):
@@ -173,6 +179,7 @@ def main(argv):
         "schema": 1,
         "phase": "2.0",
         "event_hooks": args.event_hooks,
+        "diagnostic_hooks": args.diagnostic_hooks,
         "generated_utc": datetime.datetime.now(datetime.timezone.utc)
                         .strftime("%Y-%m-%dT%H:%M:%SZ"),
         "host": platform.platform(),
@@ -309,10 +316,58 @@ def main(argv):
         [args.dotnet, "--version"], stdout=subprocess.PIPE, universal_newlines=True
     ).stdout.strip()
 
-    # ------------------------------------------------------------- 5. patch IL
-    print("\n== 5. patch %s (Bootstrap.Start at OnCreatePartTwo) ==" % TARGET_ASSEMBLY)
+    # ------------------------------------------ 4b. optional Phase 2.2-A diagnostic ring
     staged_target = os.path.join(refs_dir, TARGET_ASSEMBLY + ".dll")
     patched_target = os.path.join(patched_dir, TARGET_ASSEMBLY + ".dll")
+    diagnostic_tool_dll = None
+    if diagnostic_hooks:
+        print("\n== 4b. inject Phase 2.2-A diagnostic ring (before Bootstrap) ==")
+        diagnostic_out = os.path.join(work, "diagnostic-tool")
+        rc, out = run([args.dotnet, "build", DIAGNOSTIC_PROJ, "-c", "Release", "-v", "m",
+                       "-o", diagnostic_out])
+        checks.check("diagnostic_tool_build", rc == 0, "rc=%d" % rc)
+        if rc != 0:
+            return 4
+        diagnostic_tool_dll = os.path.join(diagnostic_out, "Phase21.PrototypeTests.dll")
+        checks.check("diagnostic_tool_present", os.path.isfile(diagnostic_tool_dll),
+                     diagnostic_tool_dll)
+        if not os.path.isfile(diagnostic_tool_dll):
+            return 4
+
+        diagnostic_target = os.path.join(patched_dir,
+                                         TARGET_ASSEMBLY + ".diagnostic.dll")
+        diagnostic_cmd = [args.dotnet, diagnostic_tool_dll, "--target", staged_target,
+                          diagnostic_target, refs_dir]
+        rc, out = run(diagnostic_cmd)
+        with open(os.path.join(logs_dir, "diagnostic-patch.log"), "w", encoding="utf-8") as f:
+            f.write(out)
+        checks.check("diagnostic_patch", rc == 0 and os.path.isfile(diagnostic_target),
+                     "rc=%d" % rc)
+        if rc != 0 or not os.path.isfile(diagnostic_target):
+            return 4
+        checks.check("diagnostic_changed_methods",
+                     parse_kv(out, "EVIDENCE changed_methods") == "5",
+                     parse_kv(out, "EVIDENCE changed_methods"))
+        checks.check("diagnostic_added_methods",
+                     parse_kv(out, "EVIDENCE added_methods") == "10",
+                     parse_kv(out, "EVIDENCE added_methods"))
+        checks.check("diagnostic_structural_pass", "RESULT: PASS" in out, "rc=%d" % rc)
+        staged_target = diagnostic_target
+        manifest["diagnostic"] = {
+            "enabled": True,
+            "tool": os.path.relpath(diagnostic_tool_dll, ROOT).replace("\\", "/"),
+            "command_patch": diagnostic_cmd,
+            "input": os.path.relpath(staged_target, ROOT).replace("\\", "/"),
+            "patched_sha256": sha256_file(diagnostic_target) if os.path.isfile(diagnostic_target) else "",
+            "changed_methods": parse_kv(out, "EVIDENCE changed_methods"),
+            "added_methods": parse_kv(out, "EVIDENCE added_methods"),
+            "ring_capacity": 32,
+        }
+    else:
+        manifest["diagnostic"] = {"enabled": False}
+
+    # ------------------------------------------------------------- 5. patch IL
+    print("\n== 5. patch %s (Bootstrap.Start at OnCreatePartTwo) ==" % TARGET_ASSEMBLY)
     patch_cmd = [args.dotnet, injector_dll, "patch", staged_target, patched_target,
                  "--refs-dir", refs_dir, "--mods-dir", args.mods_dir,
                  "--loader-api", args.loader_api, "--hook-method", "OnCreatePartTwo"] + event_flag
@@ -338,6 +393,26 @@ def main(argv):
     checks.check("injector_verify", rc == 0 and "RESULT: OK" in verify_out, "rc=%d" % rc)
     if rc != 0:
         return 4
+
+    if diagnostic_hooks and diagnostic_tool_dll is not None:
+        diagnostic_verify_cmd = [args.dotnet, diagnostic_tool_dll, "--verify-target",
+                                 patched_target, refs_dir]
+        rc, diag_verify_out = run(diagnostic_verify_cmd)
+        with open(os.path.join(logs_dir, "diagnostic-verify.log"), "w",
+                  encoding="utf-8") as f:
+            f.write(diag_verify_out)
+        checks.check("diagnostic_bridge_survives_bootstrap",
+                     rc == 0 and "RESULT: PASS" in diag_verify_out, "rc=%d" % rc)
+        if rc != 0:
+            return 4
+        checks.check("diagnostic_final_creation_calls",
+                     parse_kv(diag_verify_out, "EVIDENCE verify_creation_calls") == "1",
+                     parse_kv(diag_verify_out, "EVIDENCE verify_creation_calls"))
+        checks.check("diagnostic_final_advance_calls",
+                     parse_kv(diag_verify_out, "EVIDENCE verify_advance_calls") == "1",
+                     parse_kv(diag_verify_out, "EVIDENCE verify_advance_calls"))
+        manifest["diagnostic"]["final_patched_sha256"] = sha256_file(patched_target)
+        manifest["diagnostic"]["final_verify"] = diag_verify_out.splitlines()[-1] if diag_verify_out else ""
 
     hook_is_first = parse_kv(verify_out, "hook-is-first")
     loader_api = parse_kv(verify_out, "loader-api")

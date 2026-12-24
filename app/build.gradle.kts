@@ -76,12 +76,13 @@ fun prepareAssembliesTask(
     taskName: String,
     work: Directory,
     eventHooks: Boolean,
+    diagnosticHooks: Boolean = false,
 ): TaskProvider<Exec> = tasks.register<Exec>(taskName) {
     group = "build"
-    description = if (eventHooks) {
-        "提取 65 个程序集、注入 Bootstrap + 事件钩子并重建 assemblies.blob"
-    } else {
-        "提取 65 个程序集、仅注入 Bootstrap.Start() 并重建 assemblies.blob（事件回退构建）"
+    description = when {
+        diagnosticHooks -> "提取 65 个程序集、注入 Phase 2.2-A 生命周期诊断环与事件钩子并重建 assemblies.blob"
+        eventHooks -> "提取 65 个程序集、注入 Bootstrap + 事件钩子并重建 assemblies.blob"
+        else -> "提取 65 个程序集、仅注入 Bootstrap.Start() 并重建 assemblies.blob（事件回退构建）"
     }
     workingDir = rootProject.projectDir
     commandLine(
@@ -92,13 +93,18 @@ fun prepareAssembliesTask(
         "--out-blob", work.file("modded-assemblies.blob").asFile.absolutePath,
         "--manifest-json", work.file("modded-build-manifest.json").asFile.absolutePath,
         "--event-hooks", if (eventHooks) "enabled" else "disabled",
+        "--diagnostic-hooks", if (diagnosticHooks) "enabled" else "disabled",
     )
     inputs.property("eventHooks", if (eventHooks) "enabled" else "disabled")
+    inputs.property("diagnosticHooks", if (diagnosticHooks) "enabled" else "disabled")
     inputs.file(rootProject.file("Tools/build_modded_apk.py"))
     inputs.file(rootProject.file("Tools/AssemblyStore/store.py"))
     inputs.file(rootProject.file("Tools/ModInjector/Program.cs"))
     inputs.file(rootProject.file("Tools/ModInjector/IlChecks.cs"))
     inputs.file(rootProject.file("Tools/ModInjector/Injection.cs"))
+    inputs.file(rootProject.file("Tools/prototype/WorldReady/PrototypeInjector.cs"))
+    inputs.file(rootProject.file("Tools/prototype/WorldReady/TargetBridgeEmitter.cs"))
+    inputs.file(rootProject.file("Tools/tests/PrototypeTests/TargetCheck.cs"))
     inputs.file(project.file("src/main/apkroot/assemblies/assemblies.blob"))
     inputs.file(project.file("src/main/apkroot/assemblies/assemblies.manifest"))
     inputs.file(project.file("src/main/apkroot/assemblies/assemblies.arm64_v8a.blob"))
@@ -110,11 +116,15 @@ val moddedOutputApk = layout.buildDirectory.file("outputs/apk/modded/app-modded-
 val moddedWorkDir = rootProject.layout.projectDirectory.dir(".tmp/build-modded")
 val loaderOnlyOutputApk = layout.buildDirectory.file("outputs/apk/loader-only/app-loader-only-debug.apk")
 val loaderOnlyWorkDir = rootProject.layout.projectDirectory.dir(".tmp/build-loader-only")
+val diagnosticOutputApk = layout.buildDirectory.file("outputs/apk/diagnostic/app-diagnostic-debug.apk")
+val diagnosticWorkDir = rootProject.layout.projectDirectory.dir(".tmp/build-diagnostic")
 
 val prepareModdedAssemblies = prepareAssembliesTask(
     "prepareModdedAssemblies", moddedWorkDir, eventHooks = true)
 val prepareLoaderOnlyAssemblies = prepareAssembliesTask(
     "prepareLoaderOnlyAssemblies", loaderOnlyWorkDir, eventHooks = false)
+val prepareDiagnosticAssemblies = prepareAssembliesTask(
+    "prepareDiagnosticAssemblies", diagnosticWorkDir, eventHooks = true, diagnosticHooks = true)
 
 fun modApkTask(
     taskName: String,
@@ -152,4 +162,12 @@ modApkTask(
     loaderOnlyWorkDir,
     prepareLoaderOnlyAssemblies,
     "B：Loader-only 回退 APK（无事件钩子，用于 Phase 2.0 回退验收）",
+)
+
+modApkTask(
+    "assembleDiagnosticDebug",
+    diagnosticOutputApk,
+    diagnosticWorkDir,
+    prepareDiagnosticAssemblies,
+    "D：Phase 2.2-A 诊断 APK（Loader + 事件钩子 + 生命周期诊断环；显式启用，独立输出）",
 )

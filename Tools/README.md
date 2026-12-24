@@ -11,16 +11,20 @@
 | `device-precheck.ps1` | PowerShell（ASCII） | E0 只读设备预检（ABI/API/包信息/APK 哈希/残留文件），默认不改设备；`-ResolveAdbOnly` 只做 adb 定位自检；`-HashFiles` 接受重复参数或逗号分隔列表 |
 | `find-dotnet.ps1` | PowerShell（ASCII） | 发现可用的 .NET SDK（`-Dotnet` → `$env:STARDEW_DOTNET` → `.tmp/*/dotnet` → `PATH`），要求 `--list-sdks` 非空 |
 | `validate-test-backup.py` | Python 3 | **只读**复核设备备份：按 `MANIFEST.json` 重算 size + SHA-256、校验文件数与总字节；不连设备、不写备份 |
-| `tests/test_mod_pipeline.py` | Python 3 | 注入器 + 容器的离线回归（27 项，含负向用例；**需要游戏程序集**） |
+| `verify_diagnostic_apk.py` | Python 3 | **只读**从 A/B/C/D 最终 APK 解出程序集，反验诊断环存在/缺失、包名/versionCode/versionName 与签名；不装设备 |
+| `check_phase22_trace.py` | Python 3 | **只读**校验 Phase 2.2-A 设备轨迹（S1–S7）：序列、mainTid、完成形状、缺口/溢出/身份耗尽、W 世界快照；`--self-test` 11 项合成用例，不连设备 |
+| `tests/test_mod_pipeline.py` | Python 3 | 注入器 + 容器的离线回归（39 项，含负向用例；**需要游戏程序集**） |
 | `tests/LoaderContract/` | C# 桌面宿主 | 验证 `Loader.Start()` 返回契约（成功返回 null + 落盘报告） |
-| `tests/ModFramework.Tests/` | C# 控制台 | Loader 的单元 + 宿主 + P114 探针测试（486 项），不需要设备 |
+| `tests/ModFramework.Tests/` | C# 控制台 | Loader 的单元 + 宿主 + P114 探针测试（552 项），不需要设备 |
+| `tests/PrototypeTests/` | C# 控制台 | Phase 2.1/2.2 原型：协调器模型 + 合成 Cecil 注入 + 诊断环/读取器端到端（106 项），不需要设备 |
+| `tests/CompatHarness/` | C# 控制台 | host-only 1.1.0→1.2.0 接口二进制兼容探针（旧 OnTick 仍可调用），不发布 |
 | `tests/FixtureMods/` | C# | 测试用 mod 包（一个 dll 内含 8 种入口形态 + 一个私有依赖 dll） |
 | `tests/fixtures/manifests/` | JSON | 25 个 manifest 夹具 + `index.json` 期望表 |
 | `tests/test_loader.py` | Python 3 | 构建并运行 Loader 测试（含 P114 探针包；`--refs` 时 P114 也强制用 `AndroidRefsDir` 构建） |
 | `tests/test_ci_offline.py` | Python 3 | CI 可跑的 13 项检查（语法/编码/夹具/schema/隐私/CI 结构） |
 | `tests/test_p114_probe.py` | Python 3 | P114 静态安全审计（46 项：默认探针路径无原生代码、T11/T12 已编译隔离、部署脚本无卸载路径） |
 | `tests/test_device_precheck.ps1` | PowerShell | adb 解析自测（10 项，不连设备） |
-| `tests/test_deploy_safe.ps1` | PowerShell | 部署门禁 fake adb 自测（95 项，不连设备）。fake adb **模拟设备文件系统**：断言远端目录树、每个文件 SHA-256、覆盖保护、staging 清理、UID/GID 校验、失败路径，并断言危险命令未被调用 |
+| `tests/test_deploy_safe.ps1` | PowerShell | 部署门禁 fake adb 自测（101 项，不连设备）。fake adb **模拟设备文件系统**：断言远端目录树、每个文件 SHA-256、覆盖保护、staging 清理、UID/GID 校验、失败路径，并断言危险命令未被调用 |
 | `tests/run-all.ps1` | PowerShell | 一键跑全部本地套件并输出汇总表 |
 | `tests/toolchain.py` | Python 3 | 两个 Python 驱动共用的 SDK 发现（不写死用户目录） |
 | `privacy-scan.py` | Python 3 | 隐私/秘密扫描（用户目录、token、私钥、设备序列号） |

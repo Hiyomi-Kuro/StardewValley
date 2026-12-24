@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Consumer compiled against the frozen 1.1.0 contract. At runtime the harness supplies the
+       proposed 1.2.0 contract with the same assembly identity. This is the binary-compat probe,
+       not a product mod. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>12</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>CompatConsumer</AssemblyName>
+    <RootNamespace>CompatConsumer</RootNamespace>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Compat110\Compat110.csproj" Private="false" />
+  </ItemGroup>
+</Project>
