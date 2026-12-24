@@ -418,7 +418,7 @@ python Tools/check_phase22_trace.py --self-test
 | 包 / 版本 | `com.chucklefish.stardewvalley` / 239 / 1.6.15.0 |
 | 安装前 base.apk | `c571a25b8e5fa89afd9d2aef4ca4d8af336257f07517ca3795d0552d8a68302a` |
 | 安装前 signer | `858ef62d7bb63bfea0cf2868e3548ce92d72669b43728330e34ba6afecfae5ff` |
-| 备份 | `C:\Users\Kaori Izuki\Documents\StardewValley-TestBackups\V1963A\20261127-003011` |
+| 备份 | `%USERPROFILE%\Documents\StardewValley-TestBackups\V1963A\20261127-003011` |
 | 备份校验 | Mods 27/27、`.mods-deploy` 33/33 双端 SHA-256 一致；Saves 0；`backup_ok=true` |
 
 **D1 崩溃（重要负面结果）**

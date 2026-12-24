@@ -233,6 +233,8 @@ internal static class TargetCheck
         }
 
         CheckBridgeFields(bridge, failures);
+        CheckBridgePacking(bridge, failures);
+        CheckBridgeSerialization(bridge, failures);
         ReportMaxStackNormalisation(maxStackBefore, written, failures);
 
         Report(failures);
@@ -260,6 +262,11 @@ internal static class TargetCheck
             var hookRefs = ResolveBridgeHooks(bridge);
             Console.WriteLine("EVIDENCE bridge_hooks  = " + (hookRefs is null ? "missing" : "present"));
             CheckBridgeFields(bridge, new List<string>());
+            var packingProblems = new List<string>();
+            CheckBridgePacking(bridge, packingProblems);
+            CheckBridgeSerialization(bridge, packingProblems);
+            Console.WriteLine("EVIDENCE bridge_packing   = " +
+                              (packingProblems.Count == 0 ? "ok" : "invalid"));
             Console.WriteLine("EVIDENCE bridge_record = " +
                               (bridge.Methods.Any(m => m.Name == TargetBridgeEmitter.RecordMethod)
                                   ? "present"
@@ -322,6 +329,8 @@ internal static class TargetCheck
             }
 
             CheckBridgeFields(bridge, failures);
+            CheckBridgePacking(bridge, failures);
+            CheckBridgeSerialization(bridge, failures);
         }
 
         Report(failures);
@@ -359,6 +368,7 @@ internal static class TargetCheck
                      "LastCreationGameMode", "LastCreationLoaderWasNull",
                      TargetBridgeEmitter.SequenceField, TargetBridgeEmitter.RingField,
                      TargetBridgeEmitter.IdentityRingField, TargetBridgeEmitter.MainThreadField,
+                     TargetBridgeEmitter.SyncRootField, TargetBridgeEmitter.RecordFaultsField,
                  })
         {
             var field = bridge.Fields.FirstOrDefault(f => f.Name == name);
@@ -367,6 +377,124 @@ internal static class TargetCheck
                 failures.Add("bridge field missing or not static: " + name);
             }
         }
+    }
+
+    /// <summary>
+    /// Pins the Phase 2.2-B2 argument order fix on the written bridge itself: WorldLoading
+    /// pushes kind=3, mode=arg2, moved=false, loaded=arg1, epoch=arg0, identity=arg3 before
+    /// calling Record. The S2 regression encoded loadedGame=true into the moved bit.
+    /// </summary>
+    private static void CheckBridgePacking(TypeDefinition bridge, List<string> failures)
+    {
+        var worldLoading = bridge.Methods.FirstOrDefault(m =>
+            m.Name == PrototypeInjector.StartHookName && m.HasBody);
+        if (worldLoading is null)
+        {
+            failures.Add("bridge WorldLoading method missing for packing check");
+            return;
+        }
+
+        var instructions = worldLoading.Body.Instructions;
+        var recordCalls = 0;
+        var ok = false;
+        for (var i = 0; i < instructions.Count; i++)
+        {
+            if (instructions[i].Operand is not MethodReference call ||
+                call.Name != TargetBridgeEmitter.RecordMethod ||
+                call.DeclaringType.FullName != bridge.FullName)
+            {
+                continue;
+            }
+
+            recordCalls++;
+            if (i >= 6)
+            {
+                ok = IsIntConstant(instructions[i - 6], 3) &&
+                     IsArgument(instructions[i - 5], 2) &&
+                     IsIntConstant(instructions[i - 4], 0) &&
+                     IsArgument(instructions[i - 3], 1) &&
+                     IsArgument(instructions[i - 2], 0) &&
+                     IsArgument(instructions[i - 1], 3);
+            }
+        }
+
+        if (recordCalls != 1 || !ok)
+        {
+            failures.Add("bridge WorldLoading does not pack Record(kind=3, mode=arg2, " +
+                         "moved=false, loaded=arg1, epoch=arg0, identity=arg3)");
+        }
+    }
+
+    /// <summary>
+    /// The writer must serialize through the target's existing Monitor member references and
+    /// contain no Interlocked reference (D1 crashed on MonoVM when that type was absent).
+    /// </summary>
+    private static void CheckBridgeSerialization(TypeDefinition bridge, List<string> failures)
+    {
+        var record = bridge.Methods.FirstOrDefault(m => m.Name == TargetBridgeEmitter.RecordMethod);
+        if (record is null || !record.HasBody)
+        {
+            failures.Add("bridge Record method missing for serialization check");
+            return;
+        }
+
+        var hasEnter = false;
+        var hasExit = false;
+        var hasInterlocked = false;
+        foreach (var instruction in record.Body.Instructions)
+        {
+            if (instruction.Operand is not MethodReference call)
+            {
+                continue;
+            }
+
+            if (call.DeclaringType.FullName == "System.Threading.Monitor" && call.Name == "Enter")
+            {
+                hasEnter = true;
+            }
+
+            if (call.DeclaringType.FullName == "System.Threading.Monitor" && call.Name == "Exit")
+            {
+                hasExit = true;
+            }
+
+            if (call.DeclaringType.FullName == "System.Threading.Interlocked")
+            {
+                hasInterlocked = true;
+            }
+        }
+
+        var hasCatch = record.Body.ExceptionHandlers.Any(h => h.HandlerType == ExceptionHandlerType.Catch);
+        var hasFinally = record.Body.ExceptionHandlers.Any(h => h.HandlerType == ExceptionHandlerType.Finally);
+        if (!hasEnter || !hasExit || !hasCatch || !hasFinally || hasInterlocked)
+        {
+            failures.Add("bridge Record is not monitor-serialized/fault-isolated " +
+                         "(enter=" + hasEnter + ", exit=" + hasExit + ", catch=" + hasCatch +
+                         ", finally=" + hasFinally + ", interlocked=" + hasInterlocked + ")");
+        }
+    }
+
+    private static bool IsIntConstant(Instruction instruction, int value)
+    {
+        if (instruction.OpCode == OpCodes.Ldc_I4_0 && value == 0) return true;
+        if (instruction.OpCode == OpCodes.Ldc_I4_1 && value == 1) return true;
+        if (instruction.OpCode == OpCodes.Ldc_I4_2 && value == 2) return true;
+        if (instruction.OpCode == OpCodes.Ldc_I4_3 && value == 3) return true;
+        return instruction.OpCode == OpCodes.Ldc_I4 && instruction.Operand is int actual && actual == value;
+    }
+
+    private static bool IsArgument(Instruction instruction, int ordinal)
+    {
+        if (ordinal == 0 && instruction.OpCode == OpCodes.Ldarg_0) return true;
+        if (ordinal == 1 && instruction.OpCode == OpCodes.Ldarg_1) return true;
+        if (ordinal == 2 && instruction.OpCode == OpCodes.Ldarg_2) return true;
+        if (ordinal == 3 && instruction.OpCode == OpCodes.Ldarg_3) return true;
+        if ((instruction.OpCode == OpCodes.Ldarg || instruction.OpCode == OpCodes.Ldarg_S) &&
+            instruction.Operand is ParameterDefinition parameter)
+        {
+            return parameter.Index == ordinal;
+        }
+        return false;
     }
 
     /// <summary>

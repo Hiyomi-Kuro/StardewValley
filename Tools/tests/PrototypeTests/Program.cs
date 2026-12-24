@@ -139,8 +139,11 @@ internal static class Program
         DiagnosticTraceCrossDayDoesNotCompleteAgain();
         DiagnosticTraceExceptionLeavesNoCompletion();
         DiagnosticTraceIdentityExhaustionIsRecorded();
+        IdentityOwnershipStateMachineCases();
+        IdentityRegistryCapacityCases();
         SyntheticTargetBridgePacking();
         SyntheticRingReaderEndToEnd();
+        SyntheticTargetBridgeConcurrency();
     }
 
     private static DiagnosticEvent DEvent(long seq, int kind, int identity, int mode = 6,
@@ -153,22 +156,28 @@ internal static class Program
     {
         var trace = new DiagnosticTrace();
         trace.SetMainThread(1);
-        trace.Process(DEvent(1, 4, 11, 6));
-        trace.Process(DEvent(2, 3, 11, 6, false, true));
-        trace.Process(DEvent(3, 5, 11, 6, true, true));
+        var created = trace.Process(DEvent(1, 4, 11, 6));
+        var entry = trace.Process(DEvent(2, 3, 11, 6, false, true));
+        var advancing = trace.Process(DEvent(3, 5, 11, 6, true, false));
         var completed = trace.Process(DEvent(4, 5, 11, 3, true, true));
         var day = trace.Process(DEvent(5, 6, 11, 3, false, true));
         Check("diagnostic_trace_success_once",
-            completed.Outcome == "CompletionAccepted" && trace.AcceptedCompletions == 1 &&
-            trace.AttemptsCreated == 1 && trace.DayEdges == 1 &&
+            created.Outcome == "AttemptCreated" && created.State == AttemptState.REGISTERED &&
+            entry.Outcome == "EntryMatchesPending" && entry.State == AttemptState.REGISTERED &&
+            advancing.Outcome == "InProgress" && advancing.State == AttemptState.ADVANCING &&
+            completed.Outcome == "CompletionAccepted" && completed.State == AttemptState.COMPLETED &&
+            trace.PendingAttemptId == 0 && trace.ActiveAttemptId == 1 &&
+            trace.AcceptedCompletions == 1 && trace.AttemptsCreated == 1 &&
             day.Outcome == "DayEdgeAfterCompletion" && trace.AcceptedCompletions == 1,
-            "outcome=" + completed.Outcome + ", attempts=" + trace.AttemptsCreated +
-            ", accepted=" + trace.AcceptedCompletions + ", day=" + day.Outcome);
+            "states=" + created.State + "/" + entry.State + "/" + advancing.State + "/" +
+            completed.State + ", accepted=" + trace.AcceptedCompletions +
+            ", pending=" + trace.PendingAttemptId + ", day=" + day.Outcome);
     }
 
     private static void DiagnosticTraceLateAdvanceCannotStealB()
     {
         var trace = new DiagnosticTrace();
+        trace.SetMainThread(1);
         trace.Process(DEvent(1, 4, 21, 6));
         trace.Process(DEvent(2, 4, 22, 6));
         var lateA = trace.Process(DEvent(3, 5, 21, 3, true, true));
@@ -184,25 +193,30 @@ internal static class Program
     private static void DiagnosticTraceDuplicateCompletion()
     {
         var trace = new DiagnosticTrace();
+        trace.SetMainThread(1);
         trace.Process(DEvent(1, 4, 31, 6));
         trace.Process(DEvent(2, 5, 31, 3, true, true));
         var duplicate = trace.Process(DEvent(3, 5, 31, 3, true, true));
         Check("diagnostic_trace_duplicate_completion",
             duplicate.Outcome == "DuplicateCompletion" && trace.AcceptedCompletions == 1 &&
-            trace.DuplicateCompletions == 1,
+            trace.DuplicateCompletions == 1 && duplicate.State == AttemptState.COMPLETED &&
+            trace.PendingAttemptId == 0,
             "outcome=" + duplicate.Outcome + ", accepted=" + trace.AcceptedCompletions +
-            ", duplicates=" + trace.DuplicateCompletions);
+            ", duplicates=" + trace.DuplicateCompletions + ", state=" + duplicate.State);
     }
 
     private static void DiagnosticTraceResetCancelsPending()
     {
         var trace = new DiagnosticTrace();
+        trace.SetMainThread(1);
         trace.Process(DEvent(1, 4, 41, 6));
         var reset = trace.Process(DEvent(2, 1, 41, DiagnosticTrace.UnknownMode, epoch: 1));
         var lateAdvance = trace.Process(DEvent(3, 5, 41, 3, true, true, 1));
         Check("diagnostic_trace_reset_cancels_pending",
             reset.Outcome == "ResetCancelledPending" && trace.CancelledAttempts == 1 &&
-            trace.PendingAttemptId == 0 && lateAdvance.Outcome == "AdvanceWithoutPending" &&
+            reset.State == AttemptState.CANCELLED && trace.PendingAttemptId == 0 &&
+            lateAdvance.Outcome == "AdvanceWithoutPending" &&
+            trace.TryGetAttemptState(1, out var lateState) && lateState == AttemptState.CANCELLED &&
             trace.AcceptedCompletions == 0,
             "reset=" + reset.Outcome + ", pending=" + trace.PendingAttemptId +
             ", late=" + lateAdvance.Outcome + ", accepted=" + trace.AcceptedCompletions);
@@ -211,6 +225,7 @@ internal static class Program
     private static void DiagnosticTraceCrossDayDoesNotCompleteAgain()
     {
         var trace = new DiagnosticTrace();
+        trace.SetMainThread(1);
         trace.Process(DEvent(1, 4, 51, 6));
         trace.Process(DEvent(2, 5, 51, 3, true, true));
         var firstDay = trace.Process(DEvent(3, 6, 51, 3, false, true));
@@ -226,6 +241,7 @@ internal static class Program
     private static void DiagnosticTraceExceptionLeavesNoCompletion()
     {
         var trace = new DiagnosticTrace();
+        trace.SetMainThread(1);
         trace.Process(DEvent(1, 4, 61, 6));
         var reset = trace.Process(DEvent(2, 1, 61, DiagnosticTrace.UnknownMode, epoch: 1));
         Check("diagnostic_trace_exception_no_completion",
@@ -237,18 +253,302 @@ internal static class Program
     private static void DiagnosticTraceIdentityExhaustionIsRecorded()
     {
         var trace = new DiagnosticTrace();
+        trace.SetMainThread(1);
         for (var i = 1; i <= DiagnosticTrace.MaxAttempts; i++)
         {
             trace.Process(DEvent(i, 4, i, 6));
         }
 
-        var last = trace.Process(DEvent(DiagnosticTrace.MaxAttempts + 2, 4, 999, 6));
+        var last = trace.Process(DEvent(DiagnosticTrace.MaxAttempts + 2, 4,
+            DiagnosticTrace.MaxIdentityKeys, 6));
+        var completionAfterExhaustion = trace.Process(DEvent(DiagnosticTrace.MaxAttempts + 3, 5,
+            DiagnosticTrace.MaxAttempts, 3, true, true));
         Check("diagnostic_trace_identity_exhaustion",
             trace.AttemptsCreated == DiagnosticTrace.MaxAttempts &&
             trace.AttemptIdentityExhausted == 1 &&
-            last.Outcome == "AttemptIdentityExhausted" && trace.PendingAttemptId == 0,
+            last.Outcome == "AttemptIdentityExhausted" && trace.PendingAttemptId == 0 &&
+            completionAfterExhaustion.Outcome == "AdvanceFromUnknownState" &&
+            trace.AcceptedCompletions == 0,
             "created=" + trace.AttemptsCreated + ", exhausted=" + trace.AttemptIdentityExhausted +
-            ", last=" + last.Outcome);
+            ", last=" + last.Outcome + ", completed=" + trace.AcceptedCompletions);
+    }
+
+    private static void IdentityOwnershipStateMachineCases()
+    {
+        // 1. Normal single creation/advance/completion is covered above. A completion shape
+        // without hasLoadedGame is a failure, never a success.
+        var notReady = new DiagnosticTrace();
+        notReady.SetMainThread(1);
+        notReady.Process(DEvent(1, 4, 101, 6));
+        notReady.Process(DEvent(2, 5, 101, 6, true, true));
+        var notLoaded = notReady.Process(DEvent(3, 5, 101, 3, true, false));
+        Check("completion_requires_loaded_flag",
+            notLoaded.Outcome == "LoadFailed" && notLoaded.Refusal == "CompletionWithoutLoadedGame" &&
+            notLoaded.State == AttemptState.FAILED && notReady.AcceptedCompletions == 0,
+            "outcome=" + notLoaded.Outcome + ", refusal=" + notLoaded.Refusal +
+            ", state=" + notLoaded.State);
+
+        // 2/3/4/5. A created first, B supersedes it, A runs late on the old identity. It can
+        // neither overwrite B's pending/identity nor consume B's completion.
+        var steal = new DiagnosticTrace();
+        steal.SetMainThread(1);
+        steal.Process(DEvent(1, 4, 201, 6));
+        steal.Process(DEvent(2, 5, 201, 6, true, false));
+        var createdB = steal.Process(DEvent(3, 4, 202, 6));
+        var staleA = steal.Process(DEvent(4, 5, 201, 3, true, true));
+        var staleEntryA = steal.Process(DEvent(5, 3, 201, 6, false, true));
+        var pendingBeforeB = steal.PendingAttemptId;
+        var successB = steal.Process(DEvent(6, 5, 202, 3, true, true));
+        Check("stale_load_attempt_cannot_steal_new_attempt",
+            createdB.AttemptId == 2 && createdB.State == AttemptState.REGISTERED &&
+            staleA.Outcome == "ForeignAttempt" && staleA.Refusal == "AttemptSuperseded" &&
+            staleEntryA.Outcome == "EntryIdentityMismatch" && pendingBeforeB == 2 &&
+            successB.AttemptId == 2 && successB.Outcome == "CompletionAccepted" &&
+            steal.AttemptsCreated == 2 && steal.SupersededAttempts == 1 &&
+            steal.ForeignAdvances == 1 && steal.AcceptedCompletions == 1 &&
+            steal.TryGetAttemptState(1, out var stateA) && stateA == AttemptState.SUPERSEDED &&
+            steal.TryGetAttemptState(2, out var stateB) && stateB == AttemptState.COMPLETED,
+            "staleA=" + staleA.Outcome + "/" + staleA.Refusal + ", entryA=" + staleEntryA.Outcome +
+            ", pending=" + pendingBeforeB + ", B=" + successB.AttemptId + "/" + successB.State +
+            ", accepted=" + steal.AcceptedCompletions);
+
+        // A's late entry before completion must not mutate the pending slot either.
+        var entryOnly = new DiagnosticTrace();
+        entryOnly.SetMainThread(1);
+        entryOnly.Process(DEvent(1, 4, 205, 6));
+        entryOnly.Process(DEvent(2, 4, 206, 6));
+        var entryA = entryOnly.Process(DEvent(3, 3, 205, 6, false, true));
+        Check("stale_entry_cannot_consume_new_pending",
+            entryA.Outcome == "EntryIdentityMismatch" &&
+            entryA.Refusal == "ForeignAttemptIdentity" &&
+            entryOnly.PendingAttemptId == 2 && entryOnly.ActiveAttemptId == 2 &&
+            entryOnly.AcceptedCompletions == 0,
+            "outcome=" + entryA.Outcome + ", pending=" + entryOnly.PendingAttemptId +
+            ", accepted=" + entryOnly.AcceptedCompletions);
+
+        // 6. Reset cancels only its own ordered active attempt; a later B is untouched by the
+        // earlier reset and A's late advance cannot touch B.
+        var resetThenB = new DiagnosticTrace();
+        resetThenB.SetMainThread(1);
+        resetThenB.Process(DEvent(1, 4, 211, 6));
+        var resetOpen = resetThenB.Process(DEvent(2, 1, 0, DiagnosticTrace.UnknownMode, epoch: 1));
+        var resetDone = resetThenB.Process(DEvent(3, 2, 0, DiagnosticTrace.UnknownMode, epoch: 1));
+        var createdAfterReset = resetThenB.Process(DEvent(4, 4, 212, 6, epoch: 1));
+        var lateAAfterReset = resetThenB.Process(DEvent(5, 5, 211, 3, true, true, epoch: 1));
+        var successAfterReset = resetThenB.Process(DEvent(6, 5, 212, 3, true, true, epoch: 1));
+        Check("reset_does_not_cancel_later_attempt",
+            resetOpen.Outcome == "ResetCancelledPending" &&
+            resetDone.Outcome == "ResetCompleted" &&
+            createdAfterReset.AttemptId == 2 &&
+            lateAAfterReset.Outcome == "ForeignAttempt" && successAfterReset.AttemptId == 2 &&
+            successAfterReset.Outcome == "CompletionAccepted" &&
+            resetThenB.CancelledAttempts == 1 && resetThenB.SupersededAttempts == 0 &&
+            resetThenB.AcceptedCompletions == 1 && resetThenB.ResetInProgress == false,
+            "reset=" + resetOpen.Outcome + "/" + resetDone.Outcome +
+            ", lateA=" + lateAAfterReset.Outcome + ", B=" + successAfterReset.Outcome +
+            ", cancelled=" + resetThenB.CancelledAttempts);
+
+        // Creation between ResetBegan/ResetCompleted is ambiguous and must stay UNKNOWN.
+        var resetWindow = new DiagnosticTrace();
+        resetWindow.SetMainThread(1);
+        resetWindow.Process(DEvent(1, 1, 0, DiagnosticTrace.UnknownMode, epoch: 1));
+        var duringReset = resetWindow.Process(DEvent(2, 4, 215, 6, epoch: 1));
+        resetWindow.Process(DEvent(3, 2, 0, DiagnosticTrace.UnknownMode, epoch: 1));
+        var duringAdvance = resetWindow.Process(DEvent(4, 5, 215, 3, true, true, epoch: 1));
+        var afterWindow = resetWindow.Process(DEvent(5, 4, 216, 6, epoch: 1));
+        var afterWindowComplete = resetWindow.Process(DEvent(6, 5, 216, 3, true, true, epoch: 1));
+        Check("creation_during_reset_is_unknown_not_success",
+            duringReset.Outcome == "AttemptCreatedDuringReset" &&
+            duringReset.Refusal == "ResetInProgress" && duringReset.State == AttemptState.UNKNOWN &&
+            duringAdvance.Outcome == "AdvanceFromUnknownState" &&
+            resetWindow.AcceptedCompletions == 1 && afterWindow.AttemptId == 2 &&
+            afterWindowComplete.Outcome == "CompletionAccepted",
+            "during=" + duringReset.Outcome + "/" + duringReset.State +
+            ", advance=" + duringAdvance.Outcome + ", after=" + afterWindowComplete.Outcome);
+
+        // 7. B completed first, then A arrives late; A remains stale and cannot duplicate/alter B.
+        var completedThenLateA = new DiagnosticTrace();
+        completedThenLateA.SetMainThread(1);
+        completedThenLateA.Process(DEvent(1, 4, 221, 6));
+        completedThenLateA.Process(DEvent(2, 4, 222, 6));
+        var bComplete = completedThenLateA.Process(DEvent(3, 5, 222, 3, true, true));
+        var lateAAfterB = completedThenLateA.Process(DEvent(4, 5, 221, 3, true, true));
+        var duplicateB = completedThenLateA.Process(DEvent(5, 5, 222, 3, true, true));
+        Check("completed_b_then_late_a_remains_foreign",
+            bComplete.Outcome == "CompletionAccepted" &&
+            lateAAfterB.Outcome == "ForeignAttempt" &&
+            duplicateB.Outcome == "DuplicateCompletion" &&
+            completedThenLateA.AcceptedCompletions == 1 &&
+            completedThenLateA.DuplicateCompletions == 1 &&
+            completedThenLateA.TryGetAttemptState(1, out var aLateState) &&
+            aLateState == AttemptState.SUPERSEDED &&
+            completedThenLateA.TryGetAttemptState(2, out var bLateState) &&
+            bLateState == AttemptState.COMPLETED,
+            "B=" + bComplete.Outcome + ", lateA=" + lateAAfterB.Outcome +
+            ", dupB=" + duplicateB.Outcome + ", accepted=" + completedThenLateA.AcceptedCompletions);
+
+        // 8/9. A same-save reload and a different-save switch each create a fresh object
+        // identity and a fresh attempt; completion count maps one-to-one to completed attempts.
+        var reload = new DiagnosticTrace();
+        reload.SetMainThread(1);
+        reload.Process(DEvent(1, 4, 231, 6));
+        reload.Process(DEvent(2, 5, 231, 3, true, true));
+        reload.Process(DEvent(3, 4, 232, 6));
+        reload.Process(DEvent(4, 5, 232, 3, true, true));
+        var completedSlots = 0;
+        for (var id = 1; id <= reload.AttemptsCreated; id++)
+        {
+            if (reload.TryGetAttemptState(id, out var state) && state == AttemptState.COMPLETED)
+            {
+                completedSlots++;
+            }
+        }
+        Check("reload_and_switch_completion_matches_completed_identities",
+            reload.AttemptsCreated == 2 && reload.AcceptedCompletions == 2 &&
+            completedSlots == reload.AcceptedCompletions && reload.SupersededAttempts == 0 &&
+            reload.DuplicateCompletions == 0,
+            "attempts=" + reload.AttemptsCreated + ", accepted=" + reload.AcceptedCompletions +
+            ", completedSlots=" + completedSlots);
+
+        // 10. A duplicate creation of the same persistent identity is refused, never re-keyed.
+        var duplicateCreation = new DiagnosticTrace();
+        duplicateCreation.SetMainThread(1);
+        duplicateCreation.Process(DEvent(1, 4, 241, 6));
+        var secondCreate = duplicateCreation.Process(DEvent(2, 4, 241, 6));
+        var completionAfterDuplicate = duplicateCreation.Process(DEvent(3, 5, 241, 3, true, true));
+        Check("duplicate_creation_cannot_rekey_identity",
+            secondCreate.Outcome == "DuplicateCreation" &&
+            secondCreate.Refusal == "IdentityAlreadyRegistered" &&
+            duplicateCreation.DuplicateCreations == 1 && duplicateCreation.AttemptsCreated == 1 &&
+            completionAfterDuplicate.AttemptId == 1 &&
+            completionAfterDuplicate.Outcome == "CompletionAccepted",
+            "secondCreate=" + secondCreate.Outcome + ", attempts=" + duplicateCreation.AttemptsCreated +
+            ", completion=" + completionAfterDuplicate.Outcome);
+
+        // 11. Explicit title-mode cancellation is terminal.
+        var cancelled = new DiagnosticTrace();
+        cancelled.SetMainThread(1);
+        cancelled.Process(DEvent(1, 4, 251, 6));
+        var cancel = cancelled.Process(DEvent(2, 5, 251, 0, true, false));
+        var afterCancel = cancelled.Process(DEvent(3, 5, 251, 3, true, true));
+        Check("cancelled_attempt_cannot_complete_later",
+            cancel.Outcome == "Cancelled" && cancel.State == AttemptState.CANCELLED &&
+            afterCancel.Outcome == "AdvanceWithoutPending" &&
+            cancelled.CancelledAttempts == 1 && cancelled.AcceptedCompletions == 0,
+            "cancel=" + cancel.Outcome + "/" + cancel.State + ", later=" + afterCancel.Outcome +
+            ", accepted=" + cancelled.AcceptedCompletions);
+
+        // 12/15. A failure edge (mode 9 / exception path) is FAILED; reload after it receives a
+        // new identity, and the old failed attempt remains unable to complete.
+        var failedReload = new DiagnosticTrace();
+        failedReload.SetMainThread(1);
+        failedReload.Process(DEvent(1, 4, 61, 6));
+        var failed = failedReload.Process(DEvent(2, 5, 61, 9, false, false));
+        var failedLate = failedReload.Process(DEvent(3, 5, 61, 3, true, true));
+        var reloadAfterFailure = failedReload.Process(DEvent(4, 4, 62, 6));
+        var successAfterFailure = failedReload.Process(DEvent(5, 5, 62, 3, true, true));
+        Check("failed_attempt_reload_gets_new_identity",
+            failed.Outcome == "LoadFailed" && failed.Refusal == "SelectGameMode" &&
+            failed.State == AttemptState.FAILED && failedLate.Outcome == "AdvanceWithoutPending" &&
+            reloadAfterFailure.AttemptId == 2 && successAfterFailure.AttemptId == 2 &&
+            successAfterFailure.Outcome == "CompletionAccepted" &&
+            failedReload.FailedAttempts == 1 && failedReload.AcceptedCompletions == 1,
+            "failed=" + failed.Outcome + "/" + failed.Refusal + ", late=" + failedLate.Outcome +
+            ", reload=" + reloadAfterFailure.AttemptId + "/" + successAfterFailure.Outcome);
+
+        // 14. Lost/unknown identity never completes and never automatically repairs itself.
+        var lost = new DiagnosticTrace();
+        lost.SetMainThread(1);
+        lost.Process(DEvent(1, 4, 71, 6));
+        var lostAdvance = lost.Process(DEvent(2, 5, 0, 3, true, true));
+        var lostCompletion = lost.Process(DEvent(3, 5, 0, 3, true, true));
+        var lostCreate = lost.Process(DEvent(4, 4, 0, 6));
+        Check("unknown_or_lost_identity_never_completes",
+            lostAdvance.Outcome == "AdvanceUnknownIdentity" &&
+            lostCompletion.Outcome == "AdvanceUnknownIdentity" &&
+            lostCreate.Outcome == "CreationWithoutIdentity" &&
+            lost.UnknownIdentities == 3 && lost.AttemptsCreated == 1 &&
+            lost.PendingAttemptId == 1 && lost.AcceptedCompletions == 0,
+            "advance=" + lostAdvance.Outcome + ", completion=" + lostCompletion.Outcome +
+            ", create=" + lostCreate.Outcome + ", pending=" + lost.PendingAttemptId);
+
+        // New-game entry is a non-owning observation and must not clear an active load attempt.
+        var newGame = new DiagnosticTrace();
+        newGame.SetMainThread(1);
+        newGame.Process(DEvent(1, 4, 81, 6));
+        var newGameEntry = newGame.Process(DEvent(2, 3, 0, 6, false, false));
+        var newGameStateUnchanged = newGame.PendingAttemptId == 1 &&
+            newGame.TryGetAttemptState(1, out var ngState) && ngState == AttemptState.REGISTERED;
+        var afterNewGame = newGame.Process(DEvent(3, 5, 81, 3, true, true));
+        Check("new_game_entry_does_not_clear_load_pending",
+            newGameEntry.Outcome == "NewGameEntry" &&
+            newGameEntry.Refusal == "NotLoadAttempt" && newGameStateUnchanged &&
+            afterNewGame.Outcome == "CompletionAccepted" &&
+            afterNewGame.State == AttemptState.COMPLETED,
+            "newGame=" + newGameEntry.Outcome + "/" + newGameEntry.Refusal +
+            ", pendingBefore=" + newGameStateUnchanged + ", after=" + afterNewGame.Outcome);
+
+        // 16/17. An unexpected advance path (including a hypothetical Mode 7 observation) and
+        // an unknown signal never create a success. With no advance at all the load stays
+        // REGISTERED (the S7 "instrument blind spot", not a pass).
+        var unknownPath = new DiagnosticTrace();
+        unknownPath.SetMainThread(1);
+        unknownPath.Process(DEvent(1, 4, 91, 6));
+        var mode7Like = unknownPath.Process(DEvent(2, 5, 91, 7, true, true, threadId: 1));
+        var afterUnknownPath = unknownPath.Process(DEvent(3, 5, 91, 3, true, true));
+        var invalidKind = unknownPath.Process(DEvent(4, 99, 91, 6));
+        Check("unknown_advance_mode_and_invalid_signal_never_succeed",
+            mode7Like.Outcome == "UnknownAdvanceMode" &&
+            mode7Like.Refusal == "UnexpectedAdvanceMode" &&
+            mode7Like.State == AttemptState.UNKNOWN &&
+            afterUnknownPath.Outcome == "AdvanceFromUnknownState" &&
+            invalidKind.Outcome == "InvalidKind" && unknownPath.InvalidEvents == 1 &&
+            unknownPath.AcceptedCompletions == 0,
+            "mode7Like=" + mode7Like.Outcome + "/" + mode7Like.State +
+            ", later=" + afterUnknownPath.Outcome + ", invalid=" + invalidKind.Outcome);
+
+        var mode7Blind = new DiagnosticTrace();
+        mode7Blind.SetMainThread(1);
+        mode7Blind.Process(DEvent(1, 4, 92, 6));
+        var blindKnown = mode7Blind.TryGetAttemptState(1, out var blindState);
+        Check("mode7_unobserved_path_is_not_completion",
+            mode7Blind.PendingAttemptId == 1 && mode7Blind.AcceptedCompletions == 0 &&
+            blindKnown && blindState == AttemptState.REGISTERED,
+            "pending=" + mode7Blind.PendingAttemptId + ", accepted=" +
+            mode7Blind.AcceptedCompletions + ", state=" + blindState);
+
+        // Wrong thread, wrong epoch, and an unregistered old identity all fail closed without
+        // disturbing the legitimate active attempt.
+        var guards = new DiagnosticTrace();
+        guards.SetMainThread(1);
+        guards.Process(DEvent(1, 4, 93, 6, epoch: 5));
+        var wrongThread = guards.Process(DEvent(2, 5, 93, 3, true, true, epoch: 5, threadId: 2));
+        var wrongEpoch = guards.Process(DEvent(3, 5, 93, 3, true, true, epoch: 6, threadId: 1));
+        var afterEpochVoid = guards.Process(DEvent(4, 5, 93, 3, true, true, epoch: 5, threadId: 1));
+        var nextAttempt = guards.Process(DEvent(5, 4, 94, 6, epoch: 6));
+        var unregisteredForeign = guards.Process(DEvent(6, 5, 99, 3, true, true, epoch: 6, threadId: 1));
+        var nextComplete = guards.Process(DEvent(7, 5, 94, 3, true, true, epoch: 6, threadId: 1));
+        Check("wrong_thread_and_cross_epoch_are_fenced",
+            wrongThread.Outcome == "WrongThreadAdvance" &&
+            wrongThread.Refusal == "AdvanceOnNonMainThread" &&
+            guards.WrongThreadAdvances == 1 &&
+            wrongEpoch.Outcome == "StaleEpochAdvance" &&
+            wrongEpoch.Refusal == "ResetEpochChanged" &&
+            afterEpochVoid.Outcome == "AdvanceFromUnknownState" &&
+            nextAttempt.AttemptId == 2 &&
+            unregisteredForeign.Outcome == "ForeignAttempt" &&
+            nextComplete.AttemptId == 2 && nextComplete.Outcome == "CompletionAccepted" &&
+            guards.AcceptedCompletions == 1,
+            "wrongThread=" + wrongThread.Outcome + ", wrongEpoch=" + wrongEpoch.Outcome +
+            ", next=" + nextComplete.AttemptId + "/" + nextComplete.Outcome);
+
+        var unknownMain = new DiagnosticTrace();
+        unknownMain.Process(DEvent(1, 4, 98, 6));
+        var noMain = unknownMain.Process(DEvent(2, 5, 98, 3, true, true));
+        Check("completion_without_main_thread_reference_refused",
+            noMain.Outcome == "WrongThreadAdvance" && noMain.Refusal == "MainThreadUnknown" &&
+            unknownMain.AcceptedCompletions == 0,
+            "outcome=" + noMain.Outcome + ", refusal=" + noMain.Refusal);
     }
 
     /// <summary>
@@ -269,13 +569,17 @@ internal static class Program
         var resetBegan = bridge.GetMethod("ResetBegan", BindingFlags.Public | BindingFlags.Static)!;
         var created = bridge.GetMethod("LoadEnumeratorCreated",
             BindingFlags.Public | BindingFlags.Static)!;
+        var worldLoading = bridge.GetMethod("WorldLoading",
+            BindingFlags.Public | BindingFlags.Static)!;
         var advanced = bridge.GetMethod("LoadAdvanced", BindingFlags.Public | BindingFlags.Static)!;
         var identity = new object();
 
         setMain.Invoke(null, new object[] { 77 });
         resetBegan.Invoke(null, null);
         created.Invoke(null, new object[] { 1L, 6, identity });
+        worldLoading.Invoke(null, new object[] { 1L, true, 6, identity });
         advanced.Invoke(null, new object[] { identity, 3, true, true });
+        worldLoading.Invoke(null, new object[] { 1L, false, 6, null! });
 
         var seq = (long)bridge.GetField("Seq", BindingFlags.Public | BindingFlags.Static)!
             .GetValue(null)!;
@@ -289,23 +593,44 @@ internal static class Program
         var first = ring[0];
         var second = ring[1];
         var third = ring[2];
+        var fourth = ring[3];
+        var fifth = ring[4];
         var firstKind = (int)(first & 0xF);
         var secondKind = (int)((second >> 0) & 0xF);
         var secondMode = (int)((second >> 24) & 0x3F);
         var secondEpoch = (long)((ulong)second >> 32);
+        var thirdKind = (int)(third & 0xF);
+        var thirdEpoch = (long)((ulong)third >> 32);
         var thirdMode = (int)((third >> 24) & 0x3F);
         var thirdMoved = ((third >> 30) & 1) != 0;
         var thirdLoaded = ((third >> 31) & 1) != 0;
+        var fourthKind = (int)(fourth & 0xF);
+        var fourthMode = (int)((fourth >> 24) & 0x3F);
+        var fourthMoved = ((fourth >> 30) & 1) != 0;
+        var fourthLoaded = ((fourth >> 31) & 1) != 0;
+        var fifthKind = (int)(fifth & 0xF);
+        var fifthMoved = ((fifth >> 30) & 1) != 0;
+        var fifthLoaded = ((fifth >> 31) & 1) != 0;
         var threadId = (int)((second >> 4) & 0xFFFFF);
+        var syncRoot = bridge.GetField("SyncRoot", BindingFlags.Public | BindingFlags.Static)!
+            .GetValue(null);
+        var recordFaults = (int)bridge.GetField("RecordFaults",
+            BindingFlags.Public | BindingFlags.Static)!.GetValue(null)!;
 
         Check("synthetic_target_bridge_packing",
-            seq == 3 && firstKind == 1 && secondKind == 4 && secondMode == 6 &&
-            secondEpoch == 1 && thirdMode == 3 && thirdMoved && thirdLoaded &&
+            seq == 5 && firstKind == 1 && secondKind == 4 && secondMode == 6 &&
+            secondEpoch == 1 && thirdKind == 3 && thirdMode == 6 &&
+            !thirdMoved && thirdLoaded && thirdEpoch == 1 &&
+            fourthKind == 5 && fourthMode == 3 && fourthMoved && fourthLoaded &&
+            fifthKind == 3 && !fifthMoved && !fifthLoaded &&
             ReferenceEquals(identities[1], identity) && ReferenceEquals(identities[2], identity) &&
-            main == 77 && threadId > 0,
-            "seq=" + seq + ", kinds=" + firstKind + "/" + secondKind + ", mode=" + secondMode +
-            ", epoch=" + secondEpoch + ", moved=" + thirdMoved + ", loaded=" + thirdLoaded +
-            ", main=" + main + ", tid=" + threadId);
+            ReferenceEquals(identities[3], identity) && identities[4] is null &&
+            main == 77 && threadId > 0 && syncRoot is not null && recordFaults == 0,
+            "seq=" + seq + ", kinds=" + firstKind + "/" + secondKind + "/" + thirdKind + "/" +
+            fourthKind + "/" + fifthKind + ", entryMode=" + thirdMode + ", entryMoved=" +
+            thirdMoved + ", entryLoaded=" + thirdLoaded + ", completion=" + fourthMode + "/" +
+            fourthMoved + "/" + fourthLoaded + ", newgameMoved=" + fifthMoved +
+            ", newgameLoaded=" + fifthLoaded + ", faults=" + recordFaults);
     }
 
     /// <summary>
@@ -324,6 +649,8 @@ internal static class Program
         var bridge = assembly.GetType("Phase21.Prototype.WorldReadyBridge", true)!;
         var setMain = bridge.GetMethod("SetMainThread", BindingFlags.Public | BindingFlags.Static)!;
         var resetBegan = bridge.GetMethod("ResetBegan", BindingFlags.Public | BindingFlags.Static)!;
+        var resetCompleted = bridge.GetMethod("ResetCompleted",
+            BindingFlags.Public | BindingFlags.Static)!;
         var created = bridge.GetMethod("LoadEnumeratorCreated",
             BindingFlags.Public | BindingFlags.Static)!;
         var advanced = bridge.GetMethod("LoadAdvanced", BindingFlags.Public | BindingFlags.Static)!;
@@ -331,6 +658,7 @@ internal static class Program
 
         setMain.Invoke(null, new object[] { 77 });
         resetBegan.Invoke(null, null);
+        resetCompleted.Invoke(null, null);
         created.Invoke(null, new object[] { 1L, 6, identity });
         advanced.Invoke(null, new object[] { identity, 3, true, true });
 
@@ -346,17 +674,17 @@ internal static class Program
         reader.Read(seq, events);
 
         var trace = new DiagnosticTrace();
-        trace.SetMainThread(77);
+        trace.SetMainThread(events[0].ThreadId);
         var outcomes = new List<string>();
         foreach (var item in events)
         {
             outcomes.Add(trace.Process(item).Outcome);
         }
 
-        var oneKey = events.Count == 3 && events[1].IdentityKey > 0 &&
-                     events[1].IdentityKey == events[2].IdentityKey;
+        var oneKey = events.Count == 4 && events[2].IdentityKey > 0 &&
+                     events[2].IdentityKey == events[3].IdentityKey;
 
-        // Overflow: 40 more reset records; the reader had already consumed 3, so 8 are lost.
+        // Overflow: 40 more reset records; the reader had already consumed 4, so 8 are lost.
         for (var i = 0; i < 40; i++)
         {
             resetBegan.Invoke(null, null);
@@ -369,15 +697,150 @@ internal static class Program
                          events2[0].Seq == seq2 - 32;
 
         Check("synthetic_ring_reader_end_to_end",
-            oneKey && events.Count == 3 && outcomes.Count == 3 &&
-            outcomes[0] == "ResetBegan" && outcomes[1] == "AttemptCreated" &&
-            outcomes[2] == "CompletionAccepted" &&
+            oneKey && events.Count == 4 && outcomes.Count == 4 &&
+            outcomes[0] == "ResetBegan" && outcomes[1] == "ResetCompleted" &&
+            outcomes[2] == "AttemptCreated" && outcomes[3] == "CompletionAccepted" &&
             trace.AttemptsCreated == 1 && trace.AcceptedCompletions == 1 &&
             overflowOk,
             "events=" + events.Count + ", outcomes=" + string.Join("/", outcomes) +
-            ", identity=" + (events.Count > 1 ? events[1].IdentityKey : -1) +
+            ", identity=" + (events.Count > 2 ? events[2].IdentityKey : -1) +
             ", accepted=" + trace.AcceptedCompletions +
             ", dropped=" + reader.Dropped + ", overflowEvents=" + events2.Count);
+    }
+
+    private static void IdentityRegistryCapacityCases()
+    {
+        var reader = new DiagnosticRingReader(new long[32], new object?[32]);
+        var keeper = new object();
+        var firstKey = reader.IdentityKey(keeper);
+        var lastKey = 0;
+        for (var i = 2; i <= DiagnosticRingReader.MaxIdentities; i++)
+        {
+            lastKey = reader.IdentityKey(new object());
+        }
+
+        var overflowKey = reader.IdentityKey(new object());
+        var keptAgain = reader.IdentityKey(keeper);
+        var nullKey = reader.IdentityKey(null);
+        Check("identity_registry_capacity_exhaustion_never_reuses",
+            firstKey == 1 && lastKey == DiagnosticRingReader.MaxIdentities &&
+            overflowKey == 0 && reader.IdentityExhausted == 1 &&
+            reader.IdentityCount == DiagnosticRingReader.MaxIdentities &&
+            keptAgain == firstKey && nullKey == 0,
+            "first=" + firstKey + ", last=" + lastKey + ", overflow=" + overflowKey +
+            ", keptAgain=" + keptAgain + ", exhausted=" + reader.IdentityExhausted +
+            ", count=" + reader.IdentityCount);
+    }
+
+    /// <summary>
+    /// SYNTHETIC_EXEC: the emitted bridge serializes concurrent creation/advance calls through
+    /// its target-resident Monitor. All threads use the real emitted IL; the reader drains the
+    /// fixed ring afterwards and checks sequence continuity, identity mapping and fault count.
+    /// </summary>
+    private static void SyntheticTargetBridgeConcurrency()
+    {
+        var fixture = SyntheticFixture.Build("diagnostic-concurrency");
+        TargetBridgeEmitter.Emit(fixture.Module);
+        var path = Path.Combine(_work, "diagnostic-concurrency.dll");
+        fixture.Module.Write(path);
+
+        var assembly = Assembly.LoadFrom(path);
+        var bridge = assembly.GetType("Phase21.Prototype.WorldReadyBridge", true)!;
+        var setMain = bridge.GetMethod("SetMainThread", BindingFlags.Public | BindingFlags.Static)!;
+        var created = bridge.GetMethod("LoadEnumeratorCreated",
+            BindingFlags.Public | BindingFlags.Static)!;
+        var advanced = bridge.GetMethod("LoadAdvanced", BindingFlags.Public | BindingFlags.Static)!;
+        var seqField = bridge.GetField("Seq", BindingFlags.Public | BindingFlags.Static)!;
+        var ringField = bridge.GetField("Ring", BindingFlags.Public | BindingFlags.Static)!;
+        var identityField = bridge.GetField("Identities", BindingFlags.Public | BindingFlags.Static)!;
+        var faultsField = bridge.GetField("RecordFaults", BindingFlags.Public | BindingFlags.Static)!;
+
+        setMain.Invoke(null, new object[] { 1 });
+        var identities = new object[4];
+        for (var i = 0; i < identities.Length; i++)
+        {
+            identities[i] = new object();
+        }
+
+        created.Invoke(null, new object[] { 0L, 6, identities[0] });
+        Exception? workerFailure = null;
+        var threads = new Thread[identities.Length];
+        for (var i = 0; i < threads.Length; i++)
+        {
+            var identity = identities[i];
+            threads[i] = new Thread(() =>
+            {
+                try
+                {
+                    for (var n = 0; n < 4; n++)
+                    {
+                        advanced.Invoke(null, new object[] { identity, 6, true, false });
+                        Thread.Yield();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    workerFailure = ex;
+                }
+            });
+        }
+
+        foreach (var thread in threads)
+        {
+            thread.Start();
+        }
+
+        foreach (var thread in threads)
+        {
+            thread.Join();
+        }
+
+        var seq = (long)seqField.GetValue(null)!;
+        var ring = (long[])ringField.GetValue(null)!;
+        var savedIdentities = (object[])identityField.GetValue(null)!;
+        var faults = (int)faultsField.GetValue(null)!;
+        var reader = new DiagnosticRingReader(ring, savedIdentities);
+        var events = new List<DiagnosticEvent>();
+        reader.Read(seq, events);
+
+        var seqOk = events.Count == 17;
+        var expectedMode = true;
+        var expectedMoved = true;
+        var expectedLoaded = true;
+        for (var i = 0; i < events.Count; i++)
+        {
+            var item = events[i];
+            seqOk &= item.Seq == i && item.Kind == (i == 0 ? 4 : 5) && item.ThreadId > 0;
+            expectedMode &= item.Mode == 6;
+            expectedMoved &= i == 0 ? !item.Moved : item.Moved;
+            expectedLoaded &= !item.Loaded;
+        }
+
+        var firstWorkerKey = events.Count > 1 ? events[0].IdentityKey : -1;
+        var distinctKeys = new HashSet<int>();
+        for (var i = 1; i < events.Count; i++)
+        {
+            distinctKeys.Add(events[i].IdentityKey);
+        }
+
+        var firstWorkerCount = 0;
+        foreach (var item in events)
+        {
+            if (item.IdentityKey == firstWorkerKey)
+            {
+                firstWorkerCount++;
+            }
+        }
+        var workerKeysConsistent = events.Count > 1 && events[0].IdentityKey > 0 &&
+                                   firstWorkerCount == 5 && distinctKeys.Count == 4 &&
+                                   !distinctKeys.Contains(-1);
+        Check("synthetic_target_bridge_concurrent_writes_serialized",
+            workerFailure is null && seq == 17 && seqOk && expectedMode && expectedMoved &&
+            expectedLoaded && faults == 0 && reader.Dropped == 0 && reader.IdentityCount == 4 &&
+            workerKeysConsistent,
+            "seq=" + seq + ", events=" + events.Count + ", dropped=" + reader.Dropped +
+            ", identityCount=" + reader.IdentityCount + ", keys=" + distinctKeys.Count +
+            ", faults=" + faults + ", workerFailure=" + (workerFailure?.GetType().Name ?? "none"));
     }
 
     private static void CreationBindsIdentityOnce()

@@ -19,7 +19,7 @@ app/                                          唯一的模块：内容 + 构建�
 Mod/                                          Mod Framework 的 C# 工程（.NET 8）
   ModFramework.Runtime/                       在游戏进程内跑的框架：契约 + Manifest + 依赖 + Loader
   ExampleMod.HelloWorld/                      参考 mod（manifest.json + IModEntry 实现）
-  Phase22.Diagnostics/                        Phase 2.2-A 只读生命周期轨迹读取器（普通 manifest mod；默认不部署）
+  Phase22.Diagnostics/                        Phase 2.2-B2 只读生命周期轨迹读取器（schema 2、有界状态机；普通 manifest mod；默认不部署）
   P114.RuntimeProbe/                          Phase 1.1.4 的运行时诊断 mod（普通 manifest mod；默认不部署）
   P114.RuntimeProbe.Dependency/               上面的私有依赖 fixture（无 manifest.json）
   P114.RuntimeProbe.Fixtures/                 Assembly.LoadFrom 研究用 fixture（参数化构建）
@@ -78,7 +78,8 @@ apktool.yml         → decoded/apktool.yml
 | Mod Framework：设备上验证 AssemblyName 元数据读取与 SHA-256 | ✅ **PASS（1 台 ARM64 真机）**：R-01/R-02 SHA-256、R-08 AssemblyName、R-13 DLL load/hash 均通过（见 [Phase 1.2 报告](docs/audit/phase1.2-arm64-device-acceptance-report.md)） |
 | 部署工具：无 Root Mods（Phase 1.2.3） | ✅ **真机 PASS（限实际覆盖路径）**：工具 1.2.3 在 V1963A / API 29 上真实执行 inspect → plan → dry-run → apply → verify，并用验收夹具覆盖 ADD + rollback；生产集 11 文件全 SKIP，**REPLACE 与 Android 11+ 未覆盖**（[真机报告](docs/audit/phase1.2.3-device-acceptance-report.md) · [阶段报告](docs/audit/phase1.2.3-report.md)） |
 | 事件钩子：`GameLaunched` / `Tick`（Phase 2.0 / 2.0.1） | ✅ **已实现并在一台 ARM64 真机验收**：构建期注入，无 Harmony/NDK；会话替换/回退、重入拒绝、顺序与异常隔离已固定（[事件契约](docs/architecture/phase2-events.md)） |
-| 存档生命周期：`SaveLoaded` / `DayStarted` 公开事件（Phase 2.1 / 2.2） | ⏸️ **未公开**：Phase 2.1 完成静态/宿主/合成归属验证，Phase 2.2-A 只交付显式诊断 APK 与只读轨迹读取器；真机轨迹与契约决策仍为 **HOLD**（[Phase 2.2 报告](docs/audit/phase2.2-report.md)） |
+| 存档生命周期诊断：加载尝试身份归属（Phase 2.2-B2） | ⚠️ **仅主机/合成/最终 APK 静态证据**：已定位并修复 S2 的 `WorldLoading` 参数错位（`loadedGame` 被写入 `moved` 位），加入目标桥 Monitor 串行化、有界强引用身份表、显式状态机与 schema 2 轨迹/校验器。D3 诊断包可构建并离线反验；**真机 S2–S7 仍 HOLD / NOT_RUN**（[B2 报告](docs/audit/phase2.2-b2-report.md)） |
+| 存档生命周期：`SaveLoaded` / `DayStarted` 公开事件（Phase 2.1 / 2.2） | ⏸️ **未公开**：`IModEvents`/`IModContext` 与 API 1.1.0 未改；诊断 APK 不等于发布包，D3 真机验收属于下一阶段（[Phase 2.2 报告](docs/audit/phase2.2-report.md)） |
 | Harmony / 方法补丁 / SMAPI 兼容 | ❌ **未实现**（Phase 2 及以后；当前事件使用构建期 Cecil 注入） |
 | 游戏内 Mod 管理器 / 配置 UI / 自动下载 | ❌ **未实现** |
 
@@ -129,9 +130,9 @@ wrapper 的 `distributionUrl` 默认指向腾讯镜像（国内 services.gradle.
 
 产物 `app/build/outputs/apk/debug/app-debug.apk` 是 **baseline**：不含任何 Mod 支持代码。
 
-### mod-enabled APK（Phase 1.1.7 / Phase 2.0 / Phase 2.0.1 / Phase 2.2-A）
+### mod-enabled APK（Phase 1.1.7 / Phase 2.0 / Phase 2.0.1 / Phase 2.2-B2）
 
-要让装机后能加载 `Mods/`，必须显式构建注入版——默认构建**不会**注入。Phase 2.0 起有两个模组构建；Phase 2.2-A 另有一个**显式诊断**构建：
+要让装机后能加载 `Mods/`，必须显式构建注入版——默认构建**不会**注入。Phase 2.0 起有两个模组构建；Phase 2.2-B2 另有一个**显式诊断**构建：
 
 ```powershell
 # C：Loader + GameLaunched/Tick 事件钩子（事件版）
@@ -142,7 +143,7 @@ wrapper 的 `distributionUrl` 默认指向腾讯镜像（国内 services.gradle.
 .\gradlew.bat :app:assembleLoaderOnlyDebug "-Pdotnet=<SDK 8.0.404>" `
     "-Ppython=python" "-Pkeystore=<项目外长期密钥库>"
 
-# D：Phase 2.2-A 诊断版（Loader + 事件钩子 + 存档生命周期只读环）
+# D：Phase 2.2-B2 诊断版（Loader + 事件钩子 + 存档生命周期只读环）
 .\gradlew.bat :app:assembleDiagnosticDebug "-Pdotnet=<SDK 8.0.404>" `
     "-Ppython=python" "-Pkeystore=<项目外长期密钥库>"
 ```
@@ -158,10 +159,12 @@ Gradle 任务自己调用 `Tools/build_modded_apk.py`，**不要**先手工跑�
 事件/诊断开关贯通 Gradle → `build_modded_apk.py --event-hooks` / `--diagnostic-hooks` →
 `ModInjector` / `Phase21.PrototypeTests --target` → 构建 manifest → `verify_modded_apk.py` /
 `verify_diagnostic_apk.py`；A/B/C/D 的输出与工作目录互相隔离。诊断版只在创建/推进/完成边记录
-匿名事件环（32 条），不调用公开存档事件；它**不是** `SaveLoaded` 的实现。
+匿名事件环（32 条，目标桥用 MonoVM 已有的 `Monitor` 串行写），不调用公开存档事件；它**不是**
+`SaveLoaded` 的实现。D3 仍是诊断候选，不得当作普通发布 APK。
 
 诊断包同时需要一个只读读取器 `Mod/Phase22.Diagnostics`（普通 manifest mod，编译到 Android refs），
-它只订阅 `Tick`、读取注入环并写自己的 `phase22-trace.txt`，不记录存档名/路径/内容。构建：
+它只订阅 `Tick`、在目标桥 `SyncRoot` 下读取注入环，运行有界身份状态机并写自己的 schema 2
+`phase22-trace.txt`（固定 4096 条记录缓冲、显式溢出/故障计数、节流写盘），不记录存档名/路径/内容。构建：
 
 ```powershell
 dotnet build Mod/Phase22.Diagnostics -c Release -p:AndroidRefsDir=<65 refs>
@@ -195,7 +198,7 @@ python Tools/verify_diagnostic_apk.py `
     --baseline app/build/outputs/apk/debug/app-debug.apk `
     --loader-only app/build/outputs/apk/loader-only/app-loader-only-debug.apk `
     --event app/build/outputs/apk/modded/app-modded-debug.apk `
-    --dotnet <SDK> --report .tmp/phase2.2-a/logs/apk-verify-final.json
+    --dotnet <SDK> --report .tmp/phase2.2-b2/logs/d3-apk-verify.json
 ```
 
 该脚本不安装、不接触设备；设备运行时证据仍为 **NOT_RUN**，不能由它冒充。
@@ -307,7 +310,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Tools\tests\run-all.ps1 -Ref
 | 隐私扫描 | `python Tools/privacy-scan.py` | ❌ |
 | adb 解析自测（10 项，不连设备） | `powershell -File Tools/tests/test_device_precheck.ps1` | ❌ |
 | 部署门禁 fake adb 自测（101 项，不连设备） | `powershell -File Tools/tests/test_deploy_safe.ps1` | ❌ |
-| Phase 2.2 轨迹校验器自测（11 项：S1–S7、缺口、错误完成形状、缺 mainTid、W 快照） | `python Tools/check_phase22_trace.py --self-test` | ❌ |
+| 生产 Injector 合成夹具（30 项：返回/分支/EH/短分支/精确签名/部分注入/输出身份） | `dotnet .../InjectorTests.dll` | ❌ |
+| Phase 2.1/2.2 原型与状态机（124 项：协调器、注入、有界身份、A/B 迟到、重复、取消、跨日、并发写） | `dotnet .../Phase21.PrototypeTests.dll` | ❌ |
+| Phase 2.2 轨迹校验器自测（52 项：schema 1 兼容 + schema 2 S1–S7、归属/迟到/跨 epoch、缺口/溢出/错误线程/未知状态） | `python Tools/check_phase22_trace.py --self-test` | ❌ |
 | 1.1.0→1.2.0 接口二进制兼容（1 项：旧 OnTick 在追加成员后仍可调用） | `dotnet Tools/tests/CompatHarness/bin/Release/net8.0/CompatHarness.dll Tools/tests/CompatConsumer/bin/Release/net8.0/CompatConsumer.dll` | ❌ |
 | Loader 单元 + 宿主 + P114 探针（53 项驱动 / 552 项内部） | `python Tools/tests/test_loader.py --refs .tmp/p113/refs` | 示例 mod 与 65 程序集差分需要（缺则 SKIP） |
 | 注入 / 容器 / Loader 契约（39 项） | `python Tools/tests/test_mod_pipeline.py --refs .tmp/p113/refs` | ✅ |
@@ -316,11 +321,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Tools\tests\run-all.ps1 -Ref
 | 备份复核（只读） | `python Tools/validate-test-backup.py --root <backup>` | ❌ |
 
 **CI（`.github/workflows/ci.yml`）只跑不需要游戏程序集的部分**：
-`test_ci_offline.py`、`test_p114_probe.py`、`privacy-scan.py`、`check_phase22_trace.py --self-test`、
-ModInjector/Runtime/P114/FixtureMod 构建、`test_loader.py`（无 `--refs`），以及一个 Windows job 跑三个
+`test_ci_offline.py`、`test_modded_build.py`、`test_apk_admission.py`、`test_p114_probe.py`、`privacy-scan.py`、
+`check_phase22_trace.py --self-test`、ModInjector/Runtime/P114/FixtureMod 构建、InjectorTests、
+Phase 2.1/2.2 PrototypeTests、`test_loader.py`（无 `--refs`），以及一个 Windows job 跑三个
 PowerShell 门禁（`test_device_precheck.ps1`、`test_deploy_safe.ps1`、`test_deploy_mods_safe.ps1`）。
 三个门禁全部使用 fake adb，不需要真实设备、ADB server、Root 或任何凭据。
-依赖游戏程序集的套件（含 65 程序集的解析差分 `--diff-refs`）在 CI 里显式标 **SKIPPED**，不会伪装成通过。
+依赖游戏程序集的套件（含 65 程序集的解析差分 `--diff-refs`、目标 DLL 诊断静态改写 `--target`）在 CI 里显式标 **SKIPPED**，不会伪装成通过。
 任何 E1/E2 设备证据都没有——那需要一台 ARM64 物理设备。
 
 ## 二次开发

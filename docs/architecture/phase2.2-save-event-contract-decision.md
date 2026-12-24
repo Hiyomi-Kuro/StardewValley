@@ -4,11 +4,12 @@
 | --- | --- |
 | 状态 | **DECISION PENDING / 未实现、未公开** |
 | 适用版本 | StardewValley 1.6.15.24354 / versionCode 239 |
-| 当前证据 | P.3 静态归属 + Phase 2.2-A 合成/最终 APK；**DEVICE_RUNTIME NOT_RUN** |
-| 关联 | [Phase 2.2 报告](../audit/phase2.2-report.md) · [P.3 报告](../audit/phase2.1-p3-end-to-end-attribution-report.md) · [事件契约](phase2-events.md) |
+| 当前证据 | P.3 静态归属 + Phase 2.2-A 合成/最终 APK（D2 S1 PASS、S2 FAIL）+ **Phase 2.2-B2** 主机/合成与 D3 最终 APK 静态反验；**D3 DEVICE_RUNTIME NOT_RUN** |
+| 关联 | [Phase 2.2-B2 报告](../audit/phase2.2-b2-report.md) · [Phase 2.2 报告](../audit/phase2.2-report.md) · [P.3 报告](../audit/phase2.1-p3-end-to-end-attribution-report.md) · [事件契约](phase2-events.md) |
 
 > 本文件只做决策准备，**没有**修改 `IModEvents`、`IModContext`、事件调度器、Bootstrap 或公开 API。
-> 在 S2/S3/S4/S5 的设备轨迹通过校验器之前，不得把任何候选时机写成“已实现”或“已验收”。
+> Phase 2.2-B2 只修复了**诊断仪器**并构建 D3；它没有获得新的设备证据。在 D3 的 S2/S3/S4/S5
+> 设备轨迹通过 schema 2 校验器之前，不得把任何候选时机写成“已实现”或“已验收”。
 
 ---
 
@@ -30,6 +31,13 @@ P.3 的静态结论是：A 的推进点 + `hasLoadedGame` 足以判断“本次�
 ## 2. 设备证据如何决定
 
 先跑 `Tools/check_phase22_trace.py`：
+
+- **D2 旧轨迹（schema 1）**：校验器保留原格式原语义，D2 的 S2 仍为 **FAIL**（`EntryMatchesPending=0`）。
+  B2 静态根因是目标桥 `WorldLoading` 把 `loadedGame` 实参压入 `moved` 位、`loaded` 位固定为 false；
+  这不是“允许旧 trace 通过”的理由，schema 1 也不会被静默重解释。
+- **D3 新轨迹必须为 schema 2**：含显式 `state` 列、`currentTid` W 快照与有界缓冲/故障计数。任何
+  `dropped/logDropped/identityExhausted/readErrors/writeErrors/recordFaults/bridgeRefusals>0`、
+  旧尝试迟到、重复完成、错误线程、跨 epoch 或未知状态 → **FAIL/INCONCLUSIVE**。
 
 - S2 必须 PASS：一次 `AttemptCreated`、一次 `EntryMatchesPending`、一次 `CompletionAccepted`，
   完成记录 `kind=5, mode=3, moved=1, loaded=1`，无 Foreign/Duplicate；
@@ -69,11 +77,14 @@ P.3 的静态结论是：A 的推进点 + `hasLoadedGame` 足以判断“本次�
 下一 Tick 写 `after_day`：
 
 ```text
-W|phase|seq|attempt|mode|loaded|playerPresent|locationPresent|year|season|day|mainTid
+W|phase|seq|attempt|mode|loaded|playerPresent|locationPresent|year|season|day|mainTid|currentTid
 ```
 
-它只读 `Game1.player`/`currentLocation`/`year`/`season`/`dayOfMonth` 的**存在性与整数**，不记录角色名、
-农场名、路径或存档内容。判定：
+Phase 2.2-B2 的 schema 2 在末尾追加 `currentTid`（实际读取快照的 Tick 线程）；它只读
+`Game1.player`/`currentLocation`/`year`/`season`/`dayOfMonth` 的**存在性与整数**，不记录角色名、
+农场名、路径或存档内容。快照仅用于区分三个不同概念：**装载交接完成**（该 attempt 的
+`CompletionAccepted`）、**世界初始化完成**（`OnDayStarted` 的 day edge，仅辅助）、**世界已经可读**
+（下一 Tick 的 W 快照）。三者互不替代，也都不等于公开事件。判定：
 
 - `after_completion` 已 `playerPresent=1, locationPresent=1`，日期合法 → 候选 A 具备“Tick 入口可读世界”
   的设备证据；仍不能证明 `OnDayStarted` 已完成。
@@ -152,13 +163,13 @@ RESULT: PASS
 
 | 门禁 | 要求 | 当前 |
 | --- | --- | --- |
-| S2 普通读档 | trace validator PASS + 同线程 + 唯一完成 | NOT_RUN |
+| S2 普通读档 | schema 2 trace validator PASS + 同线程 + 唯一完成 | D2 FAIL；D3 **NOT_RUN**（B2 仅静态/主机/SYNTHETIC） |
 | S3 普通跨日 | completion 不增 + day edge 存在 | NOT_RUN |
-| S4 回标题 | reset 后无完成 | NOT_RUN |
-| S5 同档重载 | 2 次独立完成 | NOT_RUN |
+| S4 回标题 | reset 只取消其时的非终态活动尝试；之后无完成 | NOT_RUN |
+| S5 同档重载 | 2 次独立 identity/attempt 完成 | NOT_RUN |
 | 旧 Mod 兼容 | 冻结 1.1.0 契约 fixture 通过 | **PASS（host probe，1.1.0→1.2.0 追加成员）**；1.0.0 Loader 兼容此前已过 |
-| 最终 APK | 事件钩子、签名、A/B/C 隔离复验 | 当前只有诊断 APK |
-| 回退 | 同签名安装/回滚路径已证明 | 未安装 |
+| 最终 APK | 事件钩子、签名、A/B/C 隔离复验 | D3 诊断 APK **FINAL_APK 静态反验 PASS**；不是发布包、未安装 |
+| 回退 | 同签名安装/回滚路径已证明 | 未安装 D3 |
 
 只有全部门禁通过，才允许写 `SaveLoaded`/`WorldReady` 的实现与发布候选。
 

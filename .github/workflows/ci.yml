@@ -54,8 +54,9 @@ jobs:
         run: python Tools/tests/test_apk_admission.py
 
       - name: Phase 2.2 trace validator self-test
-        # Synthetic S1-S7 traces (including sequence gaps and wrong completion shapes). No device,
-        # no APK, no save file. The validator is what will classify a real phase22-trace.txt later.
+        # Synthetic schema-1 legacy and schema-2 S1-S7 traces: identity ownership, stale A after B,
+        # cross-epoch refusal, gaps, overflows, duplicate completion, wrong thread, unknown state.
+        # No device, no APK, no save file. The validator classifies a real phase22-trace.txt later.
         run: python Tools/check_phase22_trace.py --self-test
 
       - name: P114 static safety audit
@@ -125,11 +126,30 @@ jobs:
           dotnet build Tools/tests/InjectorTests/InjectorTests.csproj -c Release --artifacts-path "$RUNNER_TEMP/artifacts" -v q
           dotnet "$RUNNER_TEMP/artifacts/bin/InjectorTests/release/InjectorTests.dll"
 
-      - name: Phase 2.2-A prototype tests (host model + synthetic execution)
+      - name: Phase 2.2-B2 prototype tests (host state machine + synthetic execution)
         # No game assemblies, device or signing key. Builds synthetic Cecil assemblies, writes and
-        # reloads them, and executes the emitted diagnostic ring and the attempt classifier. This is
-        # a host/synthetic result, never device evidence.
-        run: dotnet run --project Tools/tests/PrototypeTests/Phase21.PrototypeTests.csproj -c Release
+        # reloads them, and executes the emitted diagnostic ring, argument packing, Monitor
+        # serialization and the bounded attempt state machine. Host/synthetic result only.
+        run: |
+          dotnet build Tools/tests/PrototypeTests/Phase21.PrototypeTests.csproj -c Release \
+            --artifacts-path "$RUNNER_TEMP/artifacts" -v q
+          dotnet "$RUNNER_TEMP/artifacts/bin/Phase21.PrototypeTests/release/Phase21.PrototypeTests.dll"
+
+      - name: target-assembly diagnostic static rewrite (conditional, no device)
+        # The real StardewValley.dll is copyrighted and absent on the public runner, so this step
+        # is explicitly SKIPPED unless STARDEW_REFS_DIR points to a local 65-assembly extract.
+        # If configured, it performs the same target rewrite/verification used for a D diagnostic
+        # APK: exact creation/advance/completion hooks, packing order, Monitor serialization and
+        # unchanged AssemblyRefs. Missing refs are never replaced by a fake assembly.
+        shell: bash
+        run: |
+          if [ -n "${STARDEW_REFS_DIR:-}" ] && [ -f "$STARDEW_REFS_DIR/StardewValley.dll" ]; then
+            dotnet "$RUNNER_TEMP/artifacts/bin/Phase21.PrototypeTests/release/Phase21.PrototypeTests.dll" \
+              --target "$STARDEW_REFS_DIR/StardewValley.dll" \
+              "$RUNNER_TEMP/StardewValley.diagnostic.dll" "$STARDEW_REFS_DIR"
+          else
+            echo "SKIPPED: target-assembly diagnostic static rewrite needs STARDEW_REFS_DIR with the 65 game assemblies."
+          fi
 
       - name: 1.1.0 -> 1.2.0 contract compatibility probe
         # A consumer compiled against the frozen 1.1.0 contract is loaded against a proposed 1.2.0
@@ -143,6 +163,7 @@ jobs:
       - name: local-only suites (not configured on this runner)
         run: |
           echo "SKIPPED: test_mod_pipeline.py needs the game's StardewValley.dll and the assemblies container."
+          echo "SKIPPED: target-assembly diagnostic rewrite needs STARDEW_REFS_DIR (real game reference assemblies only)."
           echo "SKIPPED: the example-mod build (Mod/ExampleMod.HelloWorld) needs AndroidRefsDir."
           echo "SKIPPED: the parser differential over the 65 reference assemblies needs \`--refs\`."
           echo "SKIPPED: any device/E1/E2 evidence needs an ARM64 physical device (BLOCKED, see docs/audit/phase0.5-device-checklist.md)."

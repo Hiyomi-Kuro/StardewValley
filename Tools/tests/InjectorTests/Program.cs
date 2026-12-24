@@ -84,6 +84,10 @@ internal static class Program
         var loaded = Load(Write(module, work, name));
         InvokeTarget(loaded, null);
         Check(name + "_hook_executed", HookCount(loaded) == 1, "hooks=" + HookCount(loaded));
+        var outputName = loaded.GetName();
+        Check(name + "_input_output_assembly_identity_matches",
+            outputName.Name == "InjectorTest.single" && outputName.Version == new Version(1, 0, 0, 0),
+            "name=" + outputName.Name + ", version=" + outputName.Version);
     }
 
     private static void MultipleReturns(string work)

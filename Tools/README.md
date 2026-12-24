@@ -12,15 +12,16 @@
 | `find-dotnet.ps1` | PowerShell（ASCII） | 发现可用的 .NET SDK（`-Dotnet` → `$env:STARDEW_DOTNET` → `.tmp/*/dotnet` → `PATH`），要求 `--list-sdks` 非空 |
 | `validate-test-backup.py` | Python 3 | **只读**复核设备备份：按 `MANIFEST.json` 重算 size + SHA-256、校验文件数与总字节；不连设备、不写备份 |
 | `verify_diagnostic_apk.py` | Python 3 | **只读**从 A/B/C/D 最终 APK 解出程序集，反验诊断环存在/缺失、包名/versionCode/versionName 与签名；不装设备 |
-| `check_phase22_trace.py` | Python 3 | **只读**校验 Phase 2.2-A 设备轨迹（S1–S7）：序列、mainTid、完成形状、缺口/溢出/身份耗尽、W 世界快照；`--self-test` 11 项合成用例，不连设备 |
+| `check_phase22_trace.py` | Python 3 | **只读**校验 Phase 2.2 设备轨迹（S1–S7）：schema 2 校验显式状态列、归属/旧尝试迟到/跨 epoch、错误线程、W 快照与 `currentTid`、缓冲区/故障计数；schema 1 保留原语义。`--self-test` 52 项合成用例，不连设备 |
 | `tests/test_mod_pipeline.py` | Python 3 | 注入器 + 容器的离线回归（39 项，含负向用例；**需要游戏程序集**） |
 | `tests/LoaderContract/` | C# 桌面宿主 | 验证 `Loader.Start()` 返回契约（成功返回 null + 落盘报告） |
 | `tests/ModFramework.Tests/` | C# 控制台 | Loader 的单元 + 宿主 + P114 探针测试（552 项），不需要设备 |
-| `tests/PrototypeTests/` | C# 控制台 | Phase 2.1/2.2 原型：协调器模型 + 合成 Cecil 注入 + 诊断环/读取器端到端（106 项），不需要设备 |
+| `tests/PrototypeTests/` | C# 控制台 | Phase 2.1/2.2 原型：协调器模型 + 合成 Cecil 注入 + 诊断环/有界身份状态机/并发写序列化（124 项），不需要设备 |
 | `tests/CompatHarness/` | C# 控制台 | host-only 1.1.0→1.2.0 接口二进制兼容探针（旧 OnTick 仍可调用），不发布 |
 | `tests/FixtureMods/` | C# | 测试用 mod 包（一个 dll 内含 8 种入口形态 + 一个私有依赖 dll） |
 | `tests/fixtures/manifests/` | JSON | 25 个 manifest 夹具 + `index.json` 期望表 |
 | `tests/test_loader.py` | Python 3 | 构建并运行 Loader 测试（含 P114 探针包；`--refs` 时 P114 也强制用 `AndroidRefsDir` 构建） |
+| `tests/InjectorTests/` | C# 控制台 | 生产 `ModInjector` 合成夹具（30 项：返回边、分支/EH 边界、短分支、目标精确匹配、部分/绕过拒绝、输出身份保持），不需要设备 |
 | `tests/test_ci_offline.py` | Python 3 | CI 可跑的 13 项检查（语法/编码/夹具/schema/隐私/CI 结构） |
 | `tests/test_p114_probe.py` | Python 3 | P114 静态安全审计（46 项：默认探针路径无原生代码、T11/T12 已编译隔离、部署脚本无卸载路径） |
 | `tests/test_device_precheck.ps1` | PowerShell | adb 解析自测（10 项，不连设备） |
@@ -212,13 +213,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Tools\tests\run-all.ps1 -Ref
 | 套件 | 命令 | 项数 | 需要游戏程序集 |
 | --- | --- | --- | --- |
 | CI 离线检查 | `python Tools/tests/test_ci_offline.py` | 13 | ❌ |
-| mod-enabled 构建静态检查 | `python Tools/tests/test_modded_build.py` | 49 | ❌ |
+| mod-enabled 构建静态检查 | `python Tools/tests/test_modded_build.py` | 55 | ❌ |
 | P114 静态安全审计 | `python Tools/tests/test_p114_probe.py` | 46 | ❌ |
 | 隐私扫描 | `python Tools/privacy-scan.py` | — | ❌ |
 | adb 解析自测 | `powershell -File Tools/tests/test_device_precheck.ps1` | 10 | ❌ |
-| 部署门禁 fake adb 自测 | `powershell -File Tools/tests/test_deploy_safe.ps1` | 95 | ❌ |
-| Loader 单元 + 宿主 + P114 探针 | `python Tools/tests/test_loader.py [--refs <dir>]` | 45 驱动 + 481 内部 | 示例 mod 部分需要 |
-| 注入 / 容器 / Loader 契约 | `python Tools/tests/test_mod_pipeline.py --refs <dir>` | 27 | ✅ |
+| 部署门禁 fake adb 自测 | `powershell -File Tools/tests/test_deploy_safe.ps1` | 101 | ❌ |
+| Loader 单元 + 宿主 + P114 探针 | `python Tools/tests/test_loader.py [--refs <dir>]` | 53 驱动 + 552 内部 | 示例 mod 部分需要 |
+| 注入 / 容器 / Loader 契约 | `python Tools/tests/test_mod_pipeline.py --refs <dir>` | 39 | ✅ |
+| 生产 Injector 合成夹具 | `dotnet .../InjectorTests.dll` | 30 | ❌ |
+| Phase 2.1/2.2 原型与状态机 | `dotnet .../Phase21.PrototypeTests.dll` | 124 | ❌（目标改写另需 `--target` 与真实 refs） |
+| Phase 2.2 轨迹校验器自测 | `python Tools/check_phase22_trace.py --self-test` | 52 | ❌ |
 | E0 只读预检 | `powershell -File Tools/device-precheck.ps1` | — | ❌（需要设备） |
 
 `test_mod_pipeline.py` 覆盖：默认加载 API 必须是 `loadfrom`（负向对照 `--loader-api load` 可复现

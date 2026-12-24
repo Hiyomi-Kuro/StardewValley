@@ -8,10 +8,13 @@ namespace Phase21.WorldReady;
 /// synthetic host test; only the source fields are different (reflection on device, direct arrays
 /// in the test).
 ///
-/// <para>The reader is single-consumer. It never reuses an identity key within one run, and it
-/// reports a sequence gap as <see cref="Dropped"/> instead of silently skipping it. The target
-/// bridge's writer is serialized by <c>TraceBusy</c>; the reader still expects the caller to read
-/// <c>Seq</c> once and then call <see cref="Read"/>.</para>
+/// <para>The reader is single-consumer. It holds a fixed-capacity table of strong references
+/// (255 entries) and never evicts, wraps or reuses a key within one run. Keeping the reference
+/// alive prevents an address/reference reuse from being mistaken for a fresh attempt; a full
+/// table returns key 0 and increments <see cref="IdentityExhausted"/> rather than recycling.
+/// It reports a sequence gap/overwrite as <see cref="Dropped"/> instead of silently skipping it.
+/// The device reader takes its snapshot while holding the target bridge's <c>SyncRoot</c>
+/// monitor; host tests pass direct arrays and remain single-consumer.</para>
 /// </summary>
 public sealed class DiagnosticRingReader
 {

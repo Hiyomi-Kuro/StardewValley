@@ -34,6 +34,8 @@ public static class TargetBridgeEmitter
     public const string RingField = "Ring";
     public const string IdentityRingField = "Identities";
     public const string MainThreadField = "MainThreadId";
+    public const string SyncRootField = "SyncRoot";
+    public const string RecordFaultsField = "RecordFaults";
     public const string SetMainThreadMethod = "SetMainThread";
     public const string RecordMethod = "Record";
 
@@ -84,11 +86,16 @@ public static class TargetBridgeEmitter
         var ring = AddField(type, RingField, new ArrayType(module.TypeSystem.Int64, 1));
         var identities = AddField(type, IdentityRingField, new ArrayType(module.TypeSystem.Object, 1));
         var mainThread = AddField(type, MainThreadField, module.TypeSystem.Int32);
-        EmitStaticConstructor(module, type, ring, identities);
+        var syncRoot = AddField(type, SyncRootField, module.TypeSystem.Object);
+        var recordFaults = AddField(type, RecordFaultsField, module.TypeSystem.Int32);
+        EmitStaticConstructor(module, type, ring, identities, syncRoot);
 
         var threadIdGetter = FindThreadIdGetter(module);
+        var monitorEnter = FindMonitorMethod(module, "Enter");
+        var monitorExit = FindMonitorMethod(module, "Exit");
+        var exceptionType = FindExceptionType(module);
         var record = EmitRecordMethod(module, type, sequence, ring, identities,
-            threadIdGetter);
+            threadIdGetter, monitorEnter, monitorExit, exceptionType, syncRoot, recordFaults);
 
         // void SetMainThread(int threadId): MainThreadId = threadId;
         var setMainThread = NewStaticVoid(module, type, SetMainThreadMethod);
@@ -150,9 +157,13 @@ public static class TargetBridgeEmitter
             module.TypeSystem.Object));
         var loadingIl = worldLoading.Body.GetILProcessor();
         EmitRecordPrefix(loadingIl, record, 3);
+        // Record(kind, mode, moved, loaded, epoch, identity). The observation's loadedGame
+        // argument belongs in the "loaded" bit. Phase 2.2-A accidentally pushed it first, so a
+        // real load (true) was encoded as moved=true/loaded=false and was classified as a new
+        // game entry. Keep the exact order here pinned by TargetCheck and synthetic execution.
         loadingIl.Emit(OpCodes.Ldarg_2);
-        loadingIl.Emit(OpCodes.Ldarg_1);
         EmitBool(loadingIl, false);
+        loadingIl.Emit(OpCodes.Ldarg_1);
         loadingIl.Emit(OpCodes.Ldarg_0);
         loadingIl.Emit(OpCodes.Ldarg_3);
         loadingIl.Emit(OpCodes.Call, record);
@@ -248,7 +259,7 @@ public static class TargetBridgeEmitter
     }
 
     private static void EmitStaticConstructor(ModuleDefinition module, TypeDefinition type,
-        FieldDefinition ring, FieldDefinition identities)
+        FieldDefinition ring, FieldDefinition identities, FieldDefinition syncRoot)
     {
         var cctor = new MethodDefinition(".cctor",
             MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig |
@@ -262,12 +273,22 @@ public static class TargetBridgeEmitter
         il.Emit(OpCodes.Ldc_I4, TraceCapacity);
         il.Emit(OpCodes.Newarr, module.TypeSystem.Object);
         il.Emit(OpCodes.Stsfld, identities);
+        var objectCtor = new MethodReference(".ctor", module.TypeSystem.Void, module.TypeSystem.Object)
+        {
+            HasThis = true,
+        };
+        il.Emit(OpCodes.Newobj, objectCtor);
+        il.Emit(OpCodes.Stsfld, syncRoot);
         il.Emit(OpCodes.Ret);
     }
 
     /// <summary>
-    /// Emits the single writer shared by all six hooks. Packing keeps the ring at 32 * 8 bytes;
-    /// the identity object is stored in a parallel array so the reader can use reference equality.
+    /// Emits the single serialized writer shared by all hooks. Packing keeps the ring at
+    /// 32 * 8 bytes; the identity object is stored in a parallel array so the reader can use
+    /// reference equality. A target-resident monitor serializes writers and reader snapshots.
+    /// Monitor, not Interlocked, is used because the target MonoVM image does not expose
+    /// System.Threading.Interlocked through System.Runtime, while its own game code already
+    /// carries Monitor.Enter(object, bool&) and Monitor.Exit(object) member references.
     ///
     /// <code>
     /// bits  0..3   kind
@@ -280,7 +301,8 @@ public static class TargetBridgeEmitter
     /// </summary>
     private static MethodDefinition EmitRecordMethod(ModuleDefinition module, TypeDefinition type,
         FieldDefinition sequence, FieldDefinition ring, FieldDefinition identities,
-        MethodReference threadIdGetter)
+        MethodReference threadIdGetter, MethodReference monitorEnter, MethodReference monitorExit,
+        TypeReference exceptionType, FieldDefinition syncRoot, FieldDefinition recordFaults)
     {
         var record = new MethodDefinition(RecordMethod,
             MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig,
@@ -306,12 +328,34 @@ public static class TargetBridgeEmitter
         var seqLocal = new VariableDefinition(module.TypeSystem.Int64);
         var indexLocal = new VariableDefinition(module.TypeSystem.Int32);
         var wordLocal = new VariableDefinition(module.TypeSystem.Int64);
+        var syncLocal = new VariableDefinition(module.TypeSystem.Object);
+        var lockTakenLocal = new VariableDefinition(module.TypeSystem.Boolean);
         body.Variables.Add(seqLocal);
         body.Variables.Add(indexLocal);
         body.Variables.Add(wordLocal);
+        body.Variables.Add(syncLocal);
+        body.Variables.Add(lockTakenLocal);
 
         var skipMoved = il.Create(OpCodes.Nop);
         var skipLoaded = il.Create(OpCodes.Nop);
+        var innerEnd = il.Create(OpCodes.Nop);
+        var afterFinally = il.Create(OpCodes.Ret);
+
+        // object sync = SyncRoot; bool lockTaken = false;
+        il.Emit(OpCodes.Ldsfld, syncRoot);
+        il.Emit(OpCodes.Stloc, syncLocal);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Stloc, lockTakenLocal);
+
+        // Outer try/finally owns the lock; inner try/catch isolates record faults. A single
+        // try region cannot legally have sibling catch and finally handlers in IL, so the
+        // catch lives inside the outer try.
+        var outerTryStart = il.Create(OpCodes.Nop);
+        il.Append(outerTryStart);
+        var innerTryStart = il.Create(OpCodes.Ldloc, syncLocal);
+        il.Append(innerTryStart);
+        il.Emit(OpCodes.Ldloca, lockTakenLocal);
+        il.Emit(OpCodes.Call, monitorEnter);
 
         // long seq = Seq; int index = (int)(seq & (TraceCapacity - 1));
         il.Emit(OpCodes.Ldsfld, sequence);
@@ -399,7 +443,44 @@ public static class TargetBridgeEmitter
         il.Emit(OpCodes.Conv_I8);
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Stsfld, sequence);
-        il.Emit(OpCodes.Ret);
+        var leaveTry = il.Create(OpCodes.Leave, innerEnd);
+        il.Append(leaveTry);
+
+        // catch (Exception) { RecordFaults = RecordFaults + 1; }
+        var catchStart = il.Create(OpCodes.Pop);
+        il.Append(catchStart);
+        EmitIntIncrement(il, recordFaults);
+        var leaveCatch = il.Create(OpCodes.Leave, innerEnd);
+        il.Append(leaveCatch);
+        il.Append(innerEnd);
+        var leaveOuter = il.Create(OpCodes.Leave, afterFinally);
+        il.Append(leaveOuter);
+
+        // finally { if (lockTaken) Monitor.Exit(sync); }
+        var finallyStart = il.Create(OpCodes.Ldloc, lockTakenLocal);
+        il.Append(finallyStart);
+        var skipExit = il.Create(OpCodes.Endfinally);
+        il.Emit(OpCodes.Brfalse, skipExit);
+        il.Emit(OpCodes.Ldloc, syncLocal);
+        il.Emit(OpCodes.Call, monitorExit);
+        il.Append(skipExit);
+        il.Append(afterFinally);
+        body.MaxStackSize = Math.Max(body.MaxStackSize, 8);
+        body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Catch)
+        {
+            TryStart = innerTryStart,
+            TryEnd = catchStart,
+            HandlerStart = catchStart,
+            HandlerEnd = innerEnd,
+            CatchType = exceptionType,
+        });
+        body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Finally)
+        {
+            TryStart = outerTryStart,
+            TryEnd = finallyStart,
+            HandlerStart = finallyStart,
+            HandlerEnd = afterFinally,
+        });
 
         return record;
     }
@@ -458,6 +539,72 @@ public static class TargetBridgeEmitter
         {
             HasThis = false,
         };
+    }
+
+    /// <summary>
+    /// Reuses the game's existing System.Threading.Monitor member references. Synthetic fixtures
+    /// have no such reference; constructing it against the module's existing core library keeps
+    /// the AssemblyRef set unchanged for the real target.
+    /// </summary>
+    private static MethodReference FindMonitorMethod(ModuleDefinition module, string name)
+    {
+        foreach (var member in module.GetMemberReferences())
+        {
+            if (member is MethodReference candidate &&
+                candidate.DeclaringType.FullName == "System.Threading.Monitor" &&
+                string.Equals(candidate.Name, name, StringComparison.Ordinal))
+            {
+                if (name == "Enter" && candidate.Parameters.Count == 2 &&
+                    candidate.Parameters[0].ParameterType.FullName == "System.Object" &&
+                    candidate.Parameters[1].ParameterType.FullName == "System.Boolean&")
+                {
+                    return candidate;
+                }
+
+                if (name == "Exit" && candidate.Parameters.Count == 1 &&
+                    candidate.Parameters[0].ParameterType.FullName == "System.Object")
+                {
+                    return candidate;
+                }
+            }
+        }
+
+        var monitor = new TypeReference("System.Threading", "Monitor", module,
+            module.TypeSystem.CoreLibrary);
+        if (name == "Exit")
+        {
+            var exit = new MethodReference("Exit", module.TypeSystem.Void, monitor)
+            {
+                HasThis = false,
+            };
+            exit.Parameters.Add(new ParameterDefinition("obj", ParameterAttributes.None,
+                module.TypeSystem.Object));
+            return exit;
+        }
+
+        var enter = new MethodReference("Enter", module.TypeSystem.Void, monitor)
+        {
+            HasThis = false,
+        };
+        enter.Parameters.Add(new ParameterDefinition("obj", ParameterAttributes.None,
+            module.TypeSystem.Object));
+        var lockTaken = new ParameterDefinition("lockTaken", ParameterAttributes.Out,
+            new ByReferenceType(module.TypeSystem.Boolean));
+        enter.Parameters.Add(lockTaken);
+        return enter;
+    }
+
+    private static TypeReference FindExceptionType(ModuleDefinition module)
+    {
+        foreach (var reference in module.GetTypeReferences())
+        {
+            if (reference.FullName == "System.Exception")
+            {
+                return reference;
+            }
+        }
+
+        return new TypeReference("System", "Exception", module, module.TypeSystem.CoreLibrary);
     }
 
     private static IEnumerable<TypeDefinition> AllTypes(IEnumerable<TypeDefinition> roots)
