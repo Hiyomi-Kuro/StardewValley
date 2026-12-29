@@ -5,6 +5,7 @@
 ```
 settings.gradle.kts / build.gradle.kts / gradle.properties
 gradle/wrapper/…、gradlew、gradlew.bat        Gradle 8.10.2 wrapper
+signing/debug.keystore                       公开的 debug 签名密钥（仅调试/测试，禁止用于发布）
 app/                                          唯一的模块：内容 + 构建逻辑
   build.gradle.kts                             assembleDebug（JavaExec）
   apktool.yml                                  apktool 元数据（versionCode/Name、doNotCompress）
@@ -136,6 +137,10 @@ wrapper 的 `distributionUrl` 默认指向腾讯镜像（国内 services.gradle.
 ```
 
 产物 `app/build/outputs/apk/debug/app-debug.apk` 是 **baseline**：不含任何 Mod 支持代码。
+签名默认使用入库的 [`signing/debug.keystore`](signing/debug.keystore)，缺失时会直接失败而不会悄悄生成新 key。
+这是 Android 默认 debug 凭据的**公开测试密钥**：别名 `androiddebugkey`，keystore/key 口令均为 `android`，
+证书 DER SHA-256 为 `858ef62d7bb63bfea0cf2868e3548ce92d72669b43728330e34ba6afecfae5ff`（与测试设备上的已装 mod 包一致）。
+任何拿到仓库的人都能用它签出同签名的 APK，因此它只用于调试/测试，**不要用于正式发布**。
 
 ### mod-enabled APK（Phase 1.1.7 / Phase 2.0 / Phase 2.0.1 / Phase 2.2-B2）
 
@@ -144,16 +149,18 @@ wrapper 的 `distributionUrl` 默认指向腾讯镜像（国内 services.gradle.
 ```powershell
 # C：Loader + GameLaunched/Tick 事件钩子（事件版）
 .\gradlew.bat :app:assembleModdedDebug "-Pdotnet=<SDK 8.0.404>" `
-    "-Ppython=python" "-Pkeystore=<项目外长期密钥库>"
+    "-Ppython=python"
 
 # B：只有 Loader，没有任何事件钩子（事件回退版）
 .\gradlew.bat :app:assembleLoaderOnlyDebug "-Pdotnet=<SDK 8.0.404>" `
-    "-Ppython=python" "-Pkeystore=<项目外长期密钥库>"
+    "-Ppython=python"
 
 # D：Phase 2.2-B2 诊断版（Loader + 事件钩子 + 存档生命周期只读环）
 .\gradlew.bat :app:assembleDiagnosticDebug "-Pdotnet=<SDK 8.0.404>" `
-    "-Ppython=python" "-Pkeystore=<项目外长期密钥库>"
+    "-Ppython=python"
 ```
+
+需要与其它已安装测试包保持签名一致时，可追加 `"-Pkeystore=<对应密钥库>"` 显式覆盖默认的入库 debug 密钥。
 
 | 产物 | 路径 | 工作目录 | 事件钩子 | 诊断钩子 |
 | --- | --- | --- | --- | --- |
@@ -177,9 +184,9 @@ Gradle 任务自己调用 `Tools/build_modded_apk.py`，**不要**先手工跑�
 dotnet build Mod/Phase22.Diagnostics -c Release -p:AndroidRefsDir=<65 refs>
 ```
 
-`-Pkeystore` 必须指向**与被安装包签名一致的长期密钥库**。本工作区当前用的是
-`.work/debug.keystore`（signer `858ef62d…`，与测试设备已装包一致）；`.tmp/`、`app/build` 里的副本会随清理消失，
-不要把唯一副本放在那里。构建**不会**自动生成新 key：新 key 装不上已装的包，脚本会直接拒绝。
+默认与 `assembleDebug` 共用入库的 [`signing/debug.keystore`](signing/debug.keystore)（signer `858ef62d…`，与测试设备已装包一致）。
+若目标设备上安装的包由其它密钥签名，用 `-Pkeystore` 指向**与该已安装包签名一致的长期密钥库**；不要把唯一副本放在会随清理消失的 `.tmp/` 或 `app/build` 里。
+构建**不会**自动生成新 key：新 key 装不上已装的包，密钥缺失时脚本会直接拒绝。
 
 最终校验（从**最终 APK 解出的程序集**验证“应有/应无”，不只相信构建 manifest）：
 

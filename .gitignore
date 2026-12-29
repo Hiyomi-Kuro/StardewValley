@@ -21,6 +21,8 @@ tools/
 # ---- 签名材料（每台机器自己生成）----
 *.keystore
 *.jks
+# 例外：Android 默认 debug 凭据的公开测试密钥，随仓库分发以便复现测试签名
+!signing/debug.keystore
 
 # ---- APK 产物 ----
 *.apk

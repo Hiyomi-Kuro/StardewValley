@@ -4,7 +4,8 @@
 CI-runnable: no game assemblies, no APK, no device, no SDK. It reads the tracked sources and
 asserts the invariants that would be expensive to discover on a device:
 
-  1. `assembleDebug` is still a *baseline* build: three positional arguments, no injection;
+  1. `assembleDebug` is still a *baseline* build: three positional arguments, no injection,
+     signed with the tracked debug keystore and never auto-generating a new key;
   2. the mod-enabled entry point is explicit (`assembleModdedDebug`), has its own output path
      and its own work directory, and is not wired into `assemble`;
   3. the mod-enabled build cannot generate a signing key (that would silently produce an
@@ -86,8 +87,14 @@ def gradle_checks():
     check("gradle_baseline_task_present", bool(baseline), "assembleDebug")
     check("gradle_baseline_has_no_injection", "--bootstrap-blob" not in baseline,
           "assembleDebug passes no injection flag")
-    check("gradle_baseline_three_positional_args", baseline.count("absolutePath") == 3,
+    check("gradle_baseline_four_paths_with_keystore", baseline.count("absolutePath") == 4,
           "%d absolutePath arguments" % baseline.count("absolutePath"))
+    check("gradle_baseline_uses_tracked_keystore",
+          'signing/debug.keystore' in gradle
+          and '"--keystore", trackedDebugKeystore.asFile.absolutePath' in baseline,
+          "signing/debug.keystore")
+    check("gradle_baseline_requires_existing_keystore",
+          "--require-existing-keystore" in baseline, "--require-existing-keystore")
     check("gradle_baseline_output_path", "outputs/apk/debug/app-debug.apk" in gradle,
           "app-debug.apk")
 

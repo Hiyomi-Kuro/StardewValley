@@ -22,6 +22,8 @@ dependencies {
 // ---------------------------------------------------------------------------
 val outputApk = layout.buildDirectory.file("outputs/apk/debug/app-debug.apk")
 val workDir = rootProject.layout.projectDirectory.dir(".tmp/build")
+// 仓库内公开的 debug 签名密钥（见 README「构建 / APK」）；只用于调试与测试签名。
+val trackedDebugKeystore = rootProject.layout.projectDirectory.file("signing/debug.keystore")
 
 tasks.register<JavaExec>("assembleDebug") {
     group = "build"
@@ -33,6 +35,8 @@ tasks.register<JavaExec>("assembleDebug") {
         projectDir.absolutePath,
         outputApk.get().asFile.absolutePath,
         workDir.asFile.absolutePath,
+        "--keystore", trackedDebugKeystore.asFile.absolutePath,
+        "--require-existing-keystore",
     )
 }
 
@@ -70,7 +74,7 @@ val dotnetExe = (findProperty("dotnet") as String?) ?: "dotnet"
 // installed package. Override with -Pkeystore=<path>.
 val sharedModKeystore = (findProperty("keystore") as String?)
     ?.let { rootProject.file(it) }
-    ?: rootProject.layout.projectDirectory.file(".tmp/build/debug.keystore").asFile
+    ?: trackedDebugKeystore.asFile
 
 fun prepareAssembliesTask(
     taskName: String,
