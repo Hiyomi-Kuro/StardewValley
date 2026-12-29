@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "MuMu.Automation",
+  "name": "MuMu Automation Control Bridge",
+  "version": "2.1.0",
+  "author": "Stardew Valley Android Mod Framework",
+  "description": "Reflection-based in-process automation bridge for Stardew Valley Android 1.6.15.0. Reads real Game1/Farmer/GameLocation/Inventory/Farm/Quest state and executes validated high-level actions through the game's own APIs on the game loop thread. Host talks only via JSON files in this mod's ipc/ directory (adb is transport only); no screenshots, coordinates or touch input.",
+  "website": "https://github.com/Hiyomi-Kuro/StardewValley",
+  "entryAssembly": "MuMu.Automation.dll",
+  "entryType": "MuMu.Automation.AutomationEntry",
+  "gameVersion": ">=1.6.15 <1.6.16",
+  "frameworkVersion": ">=1.1.0"
+}

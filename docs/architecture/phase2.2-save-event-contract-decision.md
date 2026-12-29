@@ -4,12 +4,13 @@
 | --- | --- |
 | 状态 | **DECISION PENDING / 未实现、未公开** |
 | 适用版本 | StardewValley 1.6.15.24354 / versionCode 239 |
-| 当前证据 | P.3 静态归属 + Phase 2.2-A 合成/最终 APK（D2 S1 PASS、S2 FAIL）+ **Phase 2.2-B2** 主机/合成与 D3 最终 APK 静态反验；**D3 DEVICE_RUNTIME NOT_RUN** |
+| 当前证据 | P.3 静态归属 + Phase 2.2-A 合成/最终 APK（D1/D2 历史）+ Phase 2.2-B2 主机/合成与 D3 静态反验 + **Phase 2.2-B3 暂停检查点**：固定 D3 在 MuMu `V2309A` / Android 12 / API 32 / `x86_64` 翻译环境 **S1/S2/S3 PASS，S4–S7 NOT_RUN**；启用读取器新建存档卡死的对照问题未解决，整体 **HOLD** |
 | 关联 | [Phase 2.2-B2 报告](../audit/phase2.2-b2-report.md) · [Phase 2.2 报告](../audit/phase2.2-report.md) · [P.3 报告](../audit/phase2.1-p3-end-to-end-attribution-report.md) · [事件契约](phase2-events.md) |
 
 > 本文件只做决策准备，**没有**修改 `IModEvents`、`IModContext`、事件调度器、Bootstrap 或公开 API。
-> Phase 2.2-B2 只修复了**诊断仪器**并构建 D3；它没有获得新的设备证据。在 D3 的 S2/S3/S4/S5
-> 设备轨迹通过 schema 2 校验器之前，不得把任何候选时机写成“已实现”或“已验收”。
+> Phase 2.2-B2 只修复了**诊断仪器**并构建 D3；B3 已取得 D3 的 S2/S3 真机正证据，但 S4/S5
+> 尚未运行，且诊断系统存在新建存档卡死风险。不得把任何候选时机写成“已实现”或“已验收”，
+> 公开事件仍保持 DECISION PENDING / HOLD。
 
 ---
 
@@ -163,10 +164,11 @@ RESULT: PASS
 
 | 门禁 | 要求 | 当前 |
 | --- | --- | --- |
-| S2 普通读档 | schema 2 trace validator PASS + 同线程 + 唯一完成 | D2 FAIL；D3 **NOT_RUN**（B2 仅静态/主机/SYNTHETIC） |
-| S3 普通跨日 | completion 不增 + day edge 存在 | NOT_RUN |
-| S4 回标题 | reset 只取消其时的非终态活动尝试；之后无完成 | NOT_RUN |
-| S5 同档重载 | 2 次独立 identity/attempt 完成 | NOT_RUN |
+| S2 普通读档 | schema 2 trace validator PASS + 同线程 + 唯一完成 | **PASS（仅 MuMu 翻译环境）**：identity/epoch/主线程一致，W player/location/日期合法；Entry 仍是非拥有观察 |
+| S3 普通跨日 | completion 不增 + day edge 存在 | **PASS（仅 MuMu 翻译环境）**：实际睡到第二天，仍 1 completion；W `after_day` 只对应首次日边，不编码第二次跨日边 seq |
+| S4 回标题 | reset 只取消其时的非终态活动尝试；之后无完成 | **NOT_RUN**（暂停检查点） |
+| S5 同档重载 | 2 次独立 identity/attempt 完成 | **NOT_RUN**（暂停检查点） |
+| 诊断不破坏运行 | 新游戏新建存档流程不被诊断卡死 | **HOLD**：启用读取器时卡在 `Saving…`，暂时移出后完成创建；未定位/未修复 |
 | 旧 Mod 兼容 | 冻结 1.1.0 契约 fixture 通过 | **PASS（host probe，1.1.0→1.2.0 追加成员）**；1.0.0 Loader 兼容此前已过 |
 | 最终 APK | 事件钩子、签名、A/B/C 隔离复验 | D3 诊断 APK **FINAL_APK 静态反验 PASS**；不是发布包、未安装 |
 | 回退 | 同签名安装/回滚路径已证明 | 未安装 D3 |

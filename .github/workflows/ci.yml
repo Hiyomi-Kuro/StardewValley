@@ -65,6 +65,21 @@ jobs:
         # automatic uninstall / clear-data path. No build, no device.
         run: python Tools/tests/test_p114_probe.py
 
+      - name: MuMu automation host client fake-adb tests
+        # Offline fake-adb transport/protocol tests for Tools/mumu_control.py. No device,
+        # no game process, no screenshot or coordinate input.
+        run: python Tools/tests/test_mumu_control.py
+
+      - name: Host-side autonomous agent tests
+        # Pure Python: typed snapshot parsing, planner/verifier/recovery/controller loop with a
+        # fake structured game control, transport retry/idempotency and raw report checks.
+        run: python Tools/tests/test_stardew_agent.py
+
+      - name: Host-side autonomous agent v4 tests
+        # Pure Python: WorldModel provenance/staleness, dynamic multi-task planning, map/NPC/farm
+        # autonomy, failure replanning, resume, and long-term memory separation. No device.
+        run: python Tools/tests/test_stardew_agent_v4.py
+
       - name: privacy scan
         run: python Tools/privacy-scan.py
 
@@ -134,6 +149,15 @@ jobs:
           dotnet build Tools/tests/PrototypeTests/Phase21.PrototypeTests.csproj -c Release \
             --artifacts-path "$RUNNER_TEMP/artifacts" -v q
           dotnet "$RUNNER_TEMP/artifacts/bin/Phase21.PrototypeTests/release/Phase21.PrototypeTests.dll"
+
+      - name: MuMu.Automation host tests (synthetic StardewValley types, no game assemblies)
+        # Builds the real MuMu.Automation mod against the desktop BCL plus a synthetic
+        # StardewValley assembly and drives it through its real OnTick JSON-IPC loop: state
+        # snapshot, inventory/tool/plant/harvest/interact/NPC/dialog actions, async walk/consume
+        # operations, idempotency ring, restart dedupe, protocol validation and capabilities.
+        run: |
+          dotnet build Tools/tests/AutomationTests/AutomationTests.csproj -c Release --artifacts-path "$RUNNER_TEMP/artifacts" -v q
+          dotnet "$RUNNER_TEMP/artifacts/bin/AutomationTests/release/AutomationTests.dll"
 
       - name: target-assembly diagnostic static rewrite (conditional, no device)
         # The real StardewValley.dll is copyrighted and absent on the public runner, so this step

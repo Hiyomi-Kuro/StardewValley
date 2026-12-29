@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    MuMu.Automation - ordinary manifest mod for Stardew Valley Android 1.6.15.0.
+
+    It exposes a small, reflection-based control bridge over the game's own state objects and
+    public/internal API (Game1 / Farmer / SaveGame) to a host tool via a file IPC directory
+    inside this mod's own package directory. No screenshots, no touch coordinates and no
+    native code. The host only uses adb to read/write the IPC files.
+
+    Build (Android runtime shape, recommended):
+      dotnet build Mod/MuMu.Automation -c Release -p:AndroidRefsDir=<65 refs>
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>12</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>MuMu.Automation</AssemblyName>
+    <RootNamespace>MuMu.Automation</RootNamespace>
+    <Version>2.1.0</Version>
+    <AssemblyVersion>2.1.0.0</AssemblyVersion>
+    <FileVersion>2.1.0.0</FileVersion>
+    <Deterministic>true</Deterministic>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Contract only; never ship a second copy of ModFramework.Runtime.dll with the mod. -->
+    <ProjectReference Include="..\ModFramework.Runtime\ModFramework.Runtime.csproj" Private="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="manifest.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

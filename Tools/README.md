@@ -13,6 +13,12 @@
 | `validate-test-backup.py` | Python 3 | **只读**复核设备备份：按 `MANIFEST.json` 重算 size + SHA-256、校验文件数与总字节；不连设备、不写备份 |
 | `verify_diagnostic_apk.py` | Python 3 | **只读**从 A/B/C/D 最终 APK 解出程序集，反验诊断环存在/缺失、包名/versionCode/versionName 与签名；不装设备 |
 | `check_phase22_trace.py` | Python 3 | **只读**校验 Phase 2.2 设备轨迹（S1–S7）：schema 2 校验显式状态列、归属/旧尝试迟到/跨 epoch、错误线程、W 快照与 `currentTid`、缓冲区/故障计数；schema 1 保留原语义。`--self-test` 52 项合成用例，不连设备 |
+| `mumu_control.py` | Python 3 | **MuMu 自动化主机控制**：通过 adb 读写 mod IPC 文件（不截图/不点坐标）查询真实状态、发送高层动作、等待匹配结果；含 Tick 停滞/进程失联检测与显式安全重启 |
+| `mumu_agent.py` + `stardew_agent/` | Python 3 | **v4 通用主机端自主 Agent**：沿用 v3 的 GameObserver/ActionExecutor/StateVerifier/RecoveryManager/AgentController 并升级 WorldModel/TaskPlanner；动态任务发现/评分/解释、农场/资源/NPC/地图探索、长期目标与 provenance 分离记忆；保留 v3 `farm_daily`，详见 `stardew_agent/README.md` |
+| `tests/test_mumu_control.py` | Python 3 | `mumu_control.py` + fake adb/模拟等待离线自测（28 项：协议/状态/能力/原子写/超时/退出码/load_save/Tick stall/process lost/显式重启/幂等重试） |
+| `tests/test_stardew_agent.py` | Python 3 | v3 Agent 34 项 unittest（保留兼容回归：解析/能力策略/规划/验证/失败重规划/体力 defer/菜单恢复/Tick stall/进程失联/中断恢复/报告/同 id 重试） |
+| `tests/test_stardew_agent_v4.py` | Python 3 | v4 Agent 25 项 unittest/integration（WorldModel provenance/unknown/stale/不可达/增量截断、动态评分解释、多任务、路径与 Hoe 失败重规划、资源不足、隐藏 Litter 局部扫描、地图/ NPC、中断恢复、长期记忆/目标） |
+| `tests/AutomationTests/` | C# 控制台 | `MuMu.Automation` 的宿主模型测试（165 项：合成 `StardewValley` 类型 + 真实 mod，覆盖状态/动作/幂等/参数校验/load_save 预清 TitleMenu），不需要设备 |
 | `tests/test_mod_pipeline.py` | Python 3 | 注入器 + 容器的离线回归（39 项，含负向用例；**需要游戏程序集**） |
 | `tests/LoaderContract/` | C# 桌面宿主 | 验证 `Loader.Start()` 返回契约（成功返回 null + 落盘报告） |
 | `tests/ModFramework.Tests/` | C# 控制台 | Loader 的单元 + 宿主 + P114 探针测试（552 项），不需要设备 |
@@ -223,7 +229,39 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Tools\tests\run-all.ps1 -Ref
 | 生产 Injector 合成夹具 | `dotnet .../InjectorTests.dll` | 30 | ❌ |
 | Phase 2.1/2.2 原型与状态机 | `dotnet .../Phase21.PrototypeTests.dll` | 124 | ❌（目标改写另需 `--target` 与真实 refs） |
 | Phase 2.2 轨迹校验器自测 | `python Tools/check_phase22_trace.py --self-test` | 52 | ❌ |
+| MuMu 控制层 fake-adb/等待保护 | `python Tools/tests/test_mumu_control.py` | 28 | ❌ |
+| v3 主机端自主 Agent 兼容回归 | `python Tools/tests/test_stardew_agent.py` | 34 | ❌ |
+| v4 主机端自主 Agent | `python Tools/tests/test_stardew_agent_v4.py` | 25 | ❌ |
+| MuMu.Automation 合成主机 | `dotnet Tools/tests/AutomationTests` | 165 | ❌ |
+| MuMu.Automation 真实反射契约 | `dotnet Tools/tests/AutomationContractTests -- <refs>` | 131 | ✅ |
 | E0 只读预检 | `powershell -File Tools/device-precheck.ps1` | — | ❌（需要设备） |
+
+自主 Agent 运行（需已启动游戏且位于可操作世界；只读/结构化动作，无截图或坐标点击）：
+
+```powershell
+python Tools/mumu_agent.py --adb "D:\Program Files\MuMuPlayer\nx_main\adb.exe" `
+    --serial 127.0.0.1:16384 inspect
+python Tools/mumu_agent.py --adb "D:\Program Files\MuMuPlayer\nx_main\adb.exe" `
+    --serial 127.0.0.1:16384 run --task farm_daily --clear-litter 0 --till 1 --water 1 `
+    --work-x 70 --work-y 21 --scan-radius 8 --max-steps 80 --timeout 120 `
+    --report-dir .tmp\agent-runs\farm-daily
+```
+
+`--work-x/--work-y` 是可选的已确认可耕目标田块；Agent 仍会 `get_tile`、计算相邻站位、真实 `walk_to`/Hoe/WateringCan 并用 `get_tile` 回读验证。完整参数、报告文件与安全策略见 [`stardew_agent/README.md`](stardew_agent/README.md) 和 `docs/architecture/automation-agent-v3.md`。
+
+### 自主游戏 Agent v4（通用动态任务）
+
+v4 不指定工作坐标或固定路线；在已加载的专用测试存档上示例：
+
+```powershell
+python Tools/mumu_agent.py --adb "D:\Program Files\MuMuPlayer\nx_main\adb.exe" `
+    --serial 127.0.0.1:16384 run --task autonomous_day --till 3 --water 3 --max-resource 3 `
+    --map-probe-budget 12 --scan-radius 8 --max-steps 100 --timeout 60 --max-replans 20 `
+    --min-stamina-reserve 8 --work-end 18:00 --memory .tmp\agent-runs\v4\memory.json `
+    --report-dir .tmp\agent-runs\v4
+```
+
+`save_game/sleep` 仍 UNSUPPORTED；`plant/harvest/consume/answer_dialogue/advance_dialogue` 等未真机验收动作默认只在 NOT_RUN 报告，不进入自主执行。真机运行/原始证据见 [`docs/audit/automation-v4-report.md`](docs/audit/automation-v4-report.md)，架构见 [`docs/architecture/automation-agent-v4.md`](docs/architecture/automation-agent-v4.md)。
 
 `test_mod_pipeline.py` 覆盖：默认加载 API 必须是 `loadfrom`（负向对照 `--loader-api load` 可复现
 `load(byte[])`）、注入后结构校验、MVID 变更、幂等重跑、容器原位替换的全部不变量、

@@ -101,6 +101,22 @@ try {
         & $Dotnet run --project Tools\tests\PrototypeTests\Phase21.PrototypeTests.csproj -c Release
     }
 
+    Invoke-Suite "mumu-control" "mumu-control.txt" {
+        python Tools\tests\test_mumu_control.py
+    }
+
+    Invoke-Suite "stardew-agent" "stardew-agent.txt" {
+        python Tools\tests\test_stardew_agent.py
+    }
+
+    Invoke-Suite "stardew-agent-v4" "stardew-agent-v4.txt" {
+        python Tools\tests\test_stardew_agent_v4.py
+    }
+
+    Invoke-Suite "automation-host-tests" "automation-host-tests.txt" {
+        & $Dotnet run --project Tools\tests\AutomationTests\AutomationTests.csproj -c Release
+    }
+
     Invoke-Suite "contract-compat" "contract-compat.txt" {
         & $Dotnet build Tools\tests\CompatConsumer\CompatConsumer.csproj -c Release -v q
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -110,6 +126,10 @@ try {
     }
 
     if ($refsUsable) {
+        Invoke-Suite "automation-contract-tests" "automation-contract-tests.txt" {
+            & $Dotnet run --project Tools\tests\AutomationContractTests\AutomationContractTests.csproj -c Release -- $Refs
+        }
+
         Invoke-Suite "mod-pipeline" "test-mod-pipeline.txt" {
             python Tools\tests\test_mod_pipeline.py --dotnet $Dotnet --refs $Refs
         }
